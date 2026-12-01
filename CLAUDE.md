@@ -24,6 +24,7 @@ Este repositório é o site da Meta Impulso **e** a memória da operação. Leia
 
 - **ICP por prioridade (DF):** 1 clínicas (odonto, estética, fisio, médicas) · 2 seguros/consultorias/financeiro · 3 farmácias e varejo local · 4 imobiliárias/construtoras · 5 escolas/cursos/clubes. Faturamento a partir de ~R$ 50 mil/mês [H].
 - **Gancho:** Auditoria Digital Express (vídeo de 2–3 min, 5 itens). Usar 1–2 achados na 1ª mensagem.
+- **Base de prospecção no Notion:** página "Prospecção" na Central (banco "Empresas prospectadas", visões 📌 Toques de hoje, 🧭 Funil, 📊 Por segmento). Iniciada em 01/12/2026 com 19 clínicas do DF, Raio-X de cada site e Mensagem 1 pronta. Só afirmar "sem Pixel" quando o site não tem Tag Manager (o Pixel pode estar dentro do GTM).
 - **Cadência 14 dias:** D1 LinkedIn + e-mail · D3 WhatsApp · D5 ligação · D7 vídeo · D10 case · D14 break-up.
 - **Metas semanais [H]:** 100 empresas na lista · 100 abordagens · 40 WhatsApp · 20 vídeos · 4–6 reuniões.
 - **SQL:** dor clara + orçamento ≥ START + decisor na conversa + prazo ≤ 90 dias.
