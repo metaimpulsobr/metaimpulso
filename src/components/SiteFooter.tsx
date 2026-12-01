@@ -43,6 +43,7 @@ export default function SiteFooter() {
               <li><a href="/#processo">Como trabalhamos</a></li>
               <li><a href="/#faq">Perguntas frequentes</a></li>
               <li><a href="/politica-de-privacidade">Política de privacidade</a></li>
+              <li><a href="/en" hrefLang="en" lang="en">English version</a></li>
             </ul>
           </div>
 

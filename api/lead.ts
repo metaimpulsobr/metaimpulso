@@ -67,8 +67,73 @@ function json(status: number, body: object) {
 
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 
+// International (English) contact form on /en. KEEP IN SYNC WITH src/content/en.ts.
+const INTL_SERVICES: Record<string, string> = {
+  software: 'Software sob medida / web app',
+  ai: 'Agentes de IA',
+  automation: 'Automação e integrações',
+  website: 'Site ou landing page',
+  other: 'Outro',
+}
+const INTL_BUDGETS: Record<string, { label: string; score: number }> = {
+  lt5k: { label: 'Até US$ 5 mil', score: 30 },
+  '5to15k': { label: 'US$ 5 mil a 15 mil', score: 55 },
+  '15to50k': { label: 'US$ 15 mil a 50 mil', score: 75 },
+  '50kplus': { label: 'Acima de US$ 50 mil', score: 90 },
+}
+
+/** Validates the English form; same output shape as Brazilian leads so every destination keeps working. */
+export function buildIntlLead(input: Record<string, unknown>, now = new Date()): { lead: Record<string, unknown> } | { error: string } {
+  const companyName = str(input.companyName, 120)
+  const userName = str(input.userName, 80)
+  const userEmail = str(input.userEmail, 120)
+  const phone = str(input.userPhone, 30)
+  const phoneDigits = phone.replace(/\D/g, '')
+  const service_id = str(input.service_id, 20)
+  const budget_id = str(input.budget_id, 20)
+  const message = str(input.message, 1500)
+  const country = str(input.country, 60)
+
+  if (!companyName || !userName) return { error: 'missing_name' }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(userEmail)) return { error: 'invalid_email' }
+  if (phone && (phoneDigits.length < 8 || phoneDigits.length > 15)) return { error: 'invalid_phone' }
+  if (!INTL_SERVICES[service_id] || !INTL_BUDGETS[budget_id]) return { error: 'invalid_answers' }
+  if (input.consent_lgpd !== true) return { error: 'no_consent' }
+
+  const score = INTL_BUDGETS[budget_id].score
+  const lead: Record<string, unknown> = {
+    companyName,
+    objective: INTL_SERVICES[service_id],
+    revenue: '',
+    budget: INTL_BUDGETS[budget_id].label,
+    objective_id: service_id,
+    budget_id,
+    userName,
+    userPhone: phone,
+    userEmail,
+    lead_score: score,
+    lead_priority: score >= 70 ? 'alta' : score >= 45 ? 'media' : 'baixa',
+    recommended_plan: 'Projeto internacional',
+    form_location: 'en',
+    market: 'Internacional',
+    language: 'en',
+    message,
+    country,
+    source: 'site-en',
+    page: str(input.page, 300),
+    created_at: now.toISOString(),
+    consent_lgpd: true,
+  }
+  for (const k of ATTRIBUTION_KEYS) {
+    const v = str(input[k], 300)
+    if (v) lead[k] = v
+  }
+  return { lead }
+}
+
 /** Returns the lead as the webhook expects it, or an error code. */
 export function buildLead(input: Record<string, unknown>, now = new Date()): { lead: Record<string, unknown> } | { error: string } {
+  if (input.lang === 'en') return buildIntlLead(input, now)
   const companyName = str(input.companyName, 120)
   const userName = str(input.userName, 80)
   const userEmail = str(input.userEmail, 120)
@@ -102,6 +167,7 @@ export function buildLead(input: Record<string, unknown>, now = new Date()): { l
     recommended_plan: q.plan,
     form_location,
     source: 'site-diagnostico',
+    market: 'Brasil',
     page: str(input.page, 300),
     created_at: now.toISOString(),
     consent_lgpd: true,
@@ -244,6 +310,10 @@ export const NOTION_SCHEMA: Record<string, Record<string, unknown>> = {
       options: ['Preço', 'Momento errado', 'Sem resposta', 'Escolheu concorrente', 'Sem orçamento', 'Fora do perfil'].map((name) => ({ name })),
     },
   },
+  // International leads (English page /en)
+  Mercado: { select: { options: [{ name: 'Brasil', color: 'green' }, { name: 'Internacional', color: 'blue' }] } },
+  País: { rich_text: {} },
+  Mensagem: { rich_text: {} },
 }
 
 /** Page content for each lead: a quick summary plus the response playbook as to-dos (by priority). */
@@ -252,6 +322,35 @@ export function notionPlaybook(lead: Record<string, unknown>) {
   const h = (content: string) => ({ object: 'block', type: 'heading_3', heading_3: { rich_text: [{ text: { content } }] } })
   const todo = (content: string) => ({ object: 'block', type: 'to_do', to_do: { rich_text: [{ text: { content } }], checked: false } })
   const priority = String(lead.lead_priority)
+  if (lead.market === 'Internacional') {
+    return [
+      {
+        object: 'block',
+        type: 'callout',
+        callout: {
+          icon: { type: 'emoji', emoji: '🌎' },
+          color: 'blue_background',
+          rich_text: [
+            {
+              text: {
+                content: `Lead internacional (página em inglês). Prioridade ${PRIORITY_NAMES[priority] || '—'}: responder em inglês, por e-mail, em até 24 horas úteis.`,
+              },
+            },
+          ],
+        },
+      },
+      h('O que a pessoa pediu'),
+      p(`Serviço: ${lead.objective} · Orçamento: ${lead.budget}${lead.country ? ` · País: ${lead.country}` : ''}`),
+      p(`Mensagem: ${lead.message || '(sem mensagem)'}`),
+      h('Roteiro de atendimento'),
+      todo('Responder em inglês por e-mail em até 24 horas úteis, citando o que a pessoa escreveu'),
+      todo('Propor 2 ou 3 horários para a discovery call de 30 min, no fuso da pessoa'),
+      todo('Na call: entender o problema, quem decide, prazo e orçamento'),
+      todo('Enviar proposta de escopo fechado em USD, com validade de 15 dias'),
+      h('Anotações da conversa'),
+      p('Escreva aqui o que foi conversado, objeções e combinados.'),
+    ]
+  }
   const deadline = priority === 'alta' ? 'em até 5 minutos' : priority === 'media' ? 'ainda hoje' : 'em até 24 horas'
   const blocks: object[] = [
     {
@@ -320,7 +419,11 @@ export function notionProperties(lead: Record<string, unknown>, titleColumn: str
     'Plano indicado': notionSelect(lead.recommended_plan),
     Contato: notionText(lead.userName),
     WhatsApp: { phone_number: phone || null },
-    'Abrir WhatsApp': { url: digits ? `https://wa.me/${digits.startsWith('55') ? digits : `55${digits}`}` : null },
+    'Abrir WhatsApp': {
+      url: digits
+        ? `https://wa.me/${lead.market === 'Internacional' || digits.startsWith('55') ? digits : `55${digits}`}`
+        : null,
+    },
     'E-mail': { email: lead.userEmail || null },
     Objetivo: notionText(lead.objective),
     Faturamento: notionSelect(lead.revenue),
@@ -329,8 +432,13 @@ export function notionProperties(lead: Record<string, unknown>, titleColumn: str
     'Nota do Raio-X': { number: typeof lead.raiox_score === 'number' ? lead.raiox_score : null },
     'Furos do Raio-X': notionText(lead.raiox_alertas),
     Origem: notionText(origin),
-    Formulário: notionText(lead.form_location === 'home' ? 'Página inicial' : lead.form_location),
+    Formulário: notionText(
+      lead.form_location === 'home' ? 'Página inicial' : lead.form_location === 'en' ? 'Página em inglês (/en)' : lead.form_location,
+    ),
     'Recebido em': { date: { start: String(lead.created_at) } },
+    Mercado: notionSelect(lead.market),
+    País: notionText(lead.country),
+    Mensagem: notionText(lead.message),
   }
   return props
 }

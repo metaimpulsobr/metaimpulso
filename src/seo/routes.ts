@@ -1,7 +1,8 @@
 import { SITE, HOME_FAQ, TOOL_FAQ, type Faq } from '../content/site'
+import { EN_FAQ } from '../content/en'
 import { SERVICES, type ServiceContent } from '../content/services'
 
-export type RouteKind = 'home' | 'service' | 'tool' | 'privacy' | 'crm' | 'notfound'
+export type RouteKind = 'home' | 'service' | 'tool' | 'privacy' | 'crm' | 'en' | 'notfound'
 
 export interface RouteMeta {
   path: string
@@ -10,6 +11,8 @@ export interface RouteMeta {
   description: string
   service?: ServiceContent
   noindex?: boolean
+  /** Page language (default pt-BR) */
+  lang?: 'en'
   /** Output file name inside dist (served with Vercel cleanUrls). */
   file: string
 }
@@ -45,6 +48,15 @@ export const ROUTES: RouteMeta[] = [
     file: 'politica-de-privacidade.html',
     title: 'Política de Privacidade | Meta Impulso',
     description: 'Como a Meta Impulso coleta, usa e protege os dados pessoais enviados pelo site, de acordo com a LGPD.',
+  },
+  {
+    path: '/en',
+    kind: 'en',
+    lang: 'en',
+    file: 'en.html',
+    title: 'Meta Impulso | Custom Software, AI Agents & Automation from Brazil',
+    description:
+      'Senior team in Brasília, Brazil, building custom software, AI agents, automations and websites for companies worldwide. Fixed-scope proposals in USD, working hours that overlap with the US.',
   },
   {
     path: '/crm',
@@ -153,6 +165,21 @@ export function jsonLd(route: RouteMeta) {
     )
   }
 
+  if (route.kind === 'en') {
+    graph.push(
+      {
+        '@type': 'WebPage',
+        '@id': `${url}#webpage`,
+        url,
+        name: route.title,
+        description: route.description,
+        inLanguage: 'en',
+        about: { '@id': ORG_ID },
+      },
+      faqPage(EN_FAQ),
+    )
+  }
+
   if (route.kind === 'tool') {
     graph.push(
       {
@@ -193,10 +220,18 @@ export function renderHead(route: RouteMeta) {
     `<meta name="robots" content="${route.noindex ? 'noindex, follow' : 'index, follow, max-image-preview:large'}" />`,
   ]
   if (!route.noindex) tags.push(`<link rel="canonical" href="${url}" />`)
+  // Portuguese home and English page are translations of each other (hreflang); Portuguese is the default.
+  if (route.kind === 'home' || route.kind === 'en') {
+    tags.push(
+      `<link rel="alternate" hreflang="pt-BR" href="${SITE.url}/" />`,
+      `<link rel="alternate" hreflang="en" href="${SITE.url}/en" />`,
+      `<link rel="alternate" hreflang="x-default" href="${SITE.url}/" />`,
+    )
+  }
   tags.push(
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="${SITE.name}" />`,
-    `<meta property="og:locale" content="pt_BR" />`,
+    `<meta property="og:locale" content="${route.lang === 'en' ? 'en_US' : 'pt_BR'}" />`,
     `<meta property="og:url" content="${url}" />`,
     `<meta property="og:title" content="${esc(route.title)}" />`,
     `<meta property="og:description" content="${esc(route.description)}" />`,

@@ -19,7 +19,8 @@ if (!HEAD_RE.test(template) || !template.includes('<div id="root"></div>')) {
 
 for (const route of ROUTES) {
   const { html, head } = render(route.path)
-  const page = template.replace(HEAD_RE, head).replace('<div id="root"></div>', `<div id="root">${html}</div>`)
+  let page = template.replace(HEAD_RE, head).replace('<div id="root"></div>', `<div id="root">${html}</div>`)
+  if (route.lang === 'en') page = page.replace('<html lang="pt-BR">', '<html lang="en">')
   fs.writeFileSync(path.join(dist, route.file), page)
   console.log(`prerender: ${route.path} -> dist/${route.file}`)
 }

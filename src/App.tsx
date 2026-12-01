@@ -10,6 +10,8 @@ import ServicePage from './pages/ServicePage'
 import PrivacyPage from './pages/PrivacyPage'
 import ToolPage from './pages/ToolPage'
 import NotFoundPage from './pages/NotFoundPage'
+import EnPage from './pages/EnPage'
+import LangSuggest from './components/LangSuggest'
 import { resolveRoute } from './seo/routes'
 import { whatsappLink } from './content/site'
 import { captureAttribution, track } from './lib/analytics'
@@ -29,6 +31,9 @@ function App({ path }: { path: string }) {
   useEffect(() => {
     if (route.kind !== 'crm') captureAttribution()
   }, [route.kind])
+
+  // English page: own header/footer, prerendered for SEO
+  if (route.kind === 'en') return <EnPage />
 
   if (route.kind === 'crm') {
     return (
@@ -70,6 +75,7 @@ function App({ path }: { path: string }) {
 
         <SiteFooter />
         <ConsentBanner />
+        <LangSuggest />
       </div>
     </MotionConfig>
   )

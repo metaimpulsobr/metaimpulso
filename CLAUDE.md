@@ -36,6 +36,7 @@ Este repositório é o site da Meta Impulso **e** a memória da operação. Leia
 - **Roteamento:** alta → alerta imediato ao comercial (meta ≤ 5 min [H]) · média → mesmo dia · baixa → até 24 h.
 - **Eventos:** `cta_click`, `quiz_start`, `quiz_step`, `generate_lead`, `whatsapp_click` (dataLayer/GTM após consentimento + Vercel Analytics).
 
+- **Página em inglês `/en`** (dez/2026): oferta internacional de software, agentes de IA, automação e sites (trabalho remoto, proposta em USD). Conteúdo em `src/content/en.ts`, tela `src/pages/EnPage.tsx`, formulário próprio → `/api/lead` com `lang: "en"` (Notion: Mercado = Internacional, País, Mensagem, roteiro em inglês). hreflang entre `/` e `/en`; aviso "Prefer English?" (`LangSuggest`) só para navegador fora do português, **sem redirecionamento automático** (o Google rastreia dos EUA). Opções do formulário iguais em `en.ts` e `api/lead.ts`.
 - **Raio-X de Vendas:** `api/raio-x.ts` (função na Vercel, lê o HTML com proteção contra endereços internos) + PageSpeed no navegador (`VITE_PSI_API_KEY`). Lógica e textos da nota em `src/lib/raiox.ts`. O resultado vai junto com o lead (`site_url`, `raiox_score`, `raiox_alertas`).
 - **Planilha Google (opcional, cópia com e-mail de aviso):** `docs/RECEBER-LEADS-GOOGLE-SHEETS.md`. Regra geral: todo lead respondido em até 15 min no horário comercial.
 
@@ -62,6 +63,7 @@ Roteiro do dono, na ordem: `docs/PASSO-A-PASSO.md` (Vercel Analytics → Search 
 - Feito em 24/11/2026: Search Console verificado (propriedade de domínio), sitemap enviado e 7 páginas com indexação solicitada; Perfil da Empresa no Google criado como área de atendimento (aguardando verificação); visões do Notion montadas; chave do PageSpeed ativa e restrita ao domínio (Raio-X mede velocidade).
 - Crédito "Site desenvolvido pela Meta Impulso" no rodapé (modelo da ISO, link com `utm_source=<cliente>&utm_medium=site-cliente&utm_campaign=rodape`): no ar em ISO, Voogle institucional, Infinity Club, NeuroSeixas Kids e Dom Delivery (26/11/2026). Não colocado (decisão do dono): sistemas internos Voogle e sites próprios.
 - Dom Delivery: CNPJ e razão social de exemplo removidos do rodapé (26/11/2026); incluir os dados reais quando o cliente enviar.
+- P1: confirmar as promessas da página `/en` antes de divulgar: atendimento em inglês, proposta em USD, "you own the code" (cessão do código no contrato) e suporte após a entrega.
 - P0: atendimento dos leads será por **chatbot de automação** (decisão do dono, 24/11/2026). WhatsApp em volume só pela API oficial; até o bot existir, alguém responde os leads `alta` manualmente.
 - P0: criar `VITE_PSI_API_KEY` (passo a passo, etapa 4.1); sem ela o Raio-X costuma sair sem a nota de velocidade.
 - P1: decidir garantia formal (ex.: sem fidelidade) antes de publicar; nada de garantia inventada.
