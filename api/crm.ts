@@ -153,6 +153,7 @@ export interface CrmLead {
   next_action?: string
   next_action_date?: string
   lost_reason?: string
+  deal_value?: number
   notes?: { at: string; by: string; text: string }[]
   updated_at?: string
   [field: string]: unknown
@@ -192,6 +193,7 @@ const CSV_COLUMNS: [string, string][] = [
   ['budget', 'Orçamento'],
   ['next_action', 'Próxima ação'],
   ['next_action_date', 'Data da próxima ação'],
+  ['deal_value', 'Valor estimado (R$/mês)'],
   ['lost_reason', 'Motivo da perda'],
   ['notes', 'Anotações'],
   ['site_url', 'Site analisado'],
@@ -317,6 +319,13 @@ export async function PATCH(request: Request): Promise<Response> {
       lead.next_action_date = d
     }
     if (input.lost_reason !== undefined) lead.lost_reason = str(input.lost_reason, 300)
+    if (input.deal_value !== undefined) {
+      const raw = String(input.deal_value ?? '').trim()
+      const v = raw === '' ? 0 : Number(raw)
+      if (!Number.isFinite(v) || v < 0 || v > 10_000_000) return json(422, { ok: false, error: 'invalid_value' })
+      if (v) lead.deal_value = Math.round(v * 100) / 100
+      else delete lead.deal_value
+    }
     const note = str(input.note, 2000)
     if (note) lead.notes.push({ at: now, by: user, text: note })
     lead.updated_at = now

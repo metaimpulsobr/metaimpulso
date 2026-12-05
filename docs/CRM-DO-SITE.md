@@ -2,15 +2,14 @@
 
 Todo lead do diagnóstico (e o Raio-X que ele fez) fica guardado no próprio site e aparece em **https://www.metaimpulso.com.br/crm**, uma área fechada com **login pelo Google**. Só entra quem estiver na lista de e-mails autorizados.
 
-No CRM dá para:
+O CRM tem quatro telas (menu à esquerda no computador, barra embaixo no celular):
 
-- Ver os leads por prioridade (alta, média, baixa) e por etapa do funil.
-- Abrir o WhatsApp ou o e-mail do lead com um clique.
-- Mudar a etapa: Novo → Contatado → Reunião agendada → Reunião realizada → Proposta enviada → Negociação → Ganho / Perdido / Opt-out. Cada mudança fica registrada no histórico.
-- Registrar a próxima ação com data. As atrasadas ficam em vermelho.
-- Escrever anotações da conversa.
-- **Exportar planilha:** baixa um arquivo que abre no Google Planilhas ou no Excel, com todos os leads e as anotações.
-- Excluir um lead quando a pessoa pedir (LGPD).
+- **Painel:** leads dos últimos 30 dias, negócios em andamento (com valor estimado somado), reuniões agendadas, ganhos e taxa de conversão, ações atrasadas, "Precisa de atenção" (atrasadas, de hoje e leads de prioridade alta sem contato), funil por etapa e origem dos leads.
+- **Leads:** tabela com busca, filtros (situação, etapa, prioridade) e ordenação por qualquer coluna.
+- **Funil:** quadro com uma coluna por etapa; arraste o cartão para mudar a etapa.
+- **Agenda:** próximas ações agrupadas em Atrasadas, Hoje, Próximos 7 dias, Mais adiante e Sem próxima ação.
+
+Ao clicar num lead abre a ficha: WhatsApp, ligar, e-mail e copiar telefone; etapa do funil com um clique (Ganho, Perdido com motivo, Opt-out); próximo passo com data (atalhos Hoje, Amanhã, Em 3 dias, Em 1 semana) e **valor estimado (R$/mês)**; aba **Atividade** com anotações e histórico de mudanças de etapa; aba **Detalhes** com Raio-X do site, qualificação e origem; exclusão a pedido do titular (LGPD). **Exportar planilha** baixa todos os leads com anotações. `Esc` fecha a ficha.
 
 Onde os dados ficam: no **Upstash Redis**, o armazenamento que a Vercel oferece em **Storage**. Não usa Supabase. O plano gratuito atende com folga o volume de leads de um site.
 
