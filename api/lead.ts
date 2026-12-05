@@ -7,7 +7,8 @@
 //   NOTION_TOKEN / NOTION_DATABASE_ID    Notion internal integration secret + the leads database (ID or link);
 //                                        missing columns are created on the first lead (docs/CRM-NOTION.md)
 //   KV_REST_API_URL / KV_REST_API_TOKEN  CRM storage (created when Upstash Redis is connected to the project;
-//                                        UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN also work)
+//                                        UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN also work;
+//                                        REDIS_URL from Vercel's "Redis" (Redis Cloud) store works too)
 //   VITE_LEAD_WEBHOOK_URL  optional extra destination (name kept for compatibility with the setup docs)
 //   LEAD_WEBHOOK_TOKEN     optional; sent as "token" in the body so the receiver can reject forgeries
 //
@@ -15,6 +16,8 @@
 // score/priority/plan recomputed here (the browser's values are ignored), 8 s forward timeout.
 // Self-contained on purpose (Vercel compiles each api file on its own in this ESM project).
 // KEEP THE TABLES BELOW IN SYNC WITH src/lib/leadScore.ts.
+
+import { createClient } from 'redis'
 
 const MAX_BODY = 16_000
 const FORWARD_TIMEOUT_MS = 8000
@@ -227,17 +230,32 @@ type Delivery = 'ok' | 'failed' | 'skipped'
 async function saveToCrm(lead: Record<string, unknown>): Promise<Delivery> {
   const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL
   const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN
-  if (!url || !token) return 'skipped'
+  const tcp = process.env.REDIS_URL || process.env.KV_URL
+  if ((!url || !token) && !tcp) return 'skipped'
   const id = crypto.randomUUID()
   const record = { id, status: 'Novo', ...lead }
+  const commands = [
+    ['SET', `mi:lead:${id}`, JSON.stringify(record)],
+    ['ZADD', 'mi:leads', String(Date.parse(String(lead.created_at)) || Date.now()), id],
+  ]
+  if (!url || !token) {
+    const client = createClient({ url: tcp, socket: { connectTimeout: 5000, reconnectStrategy: false } })
+    client.on('error', () => {})
+    try {
+      await client.connect()
+      for (const c of commands) await client.sendCommand(c)
+      return 'ok'
+    } catch {
+      return 'failed'
+    } finally {
+      client.destroy()
+    }
+  }
   try {
     const res = await fetch(`${url.replace(/\/$/, '')}/pipeline`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify([
-        ['SET', `mi:lead:${id}`, JSON.stringify(record)],
-        ['ZADD', 'mi:leads', String(Date.parse(String(lead.created_at)) || Date.now()), id],
-      ]),
+      body: JSON.stringify(commands),
     })
     if (!res.ok) return 'failed'
     const out = (await res.json()) as { error?: string }[]

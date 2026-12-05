@@ -4,6 +4,7 @@
 // Env (Vercel → Settings → Environment Variables):
 //   KV_REST_API_URL / KV_REST_API_TOKEN   criados ao conectar o Upstash Redis (Storage) ao projeto
 //                                         (também aceita UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN)
+//   REDIS_URL                             alternativa: criado ao conectar o "Redis" (Redis Cloud) da Vercel
 //   VITE_GOOGLE_CLIENT_ID                 ID do cliente OAuth do Google (tipo "Aplicativo da Web")
 //   CRM_ALLOWED_EMAILS                    e-mails que podem entrar, separados por vírgula
 //   CRM_SESSION_SECRET                    opcional; sem ele a sessão é assinada com uma chave derivada do token do Redis
@@ -11,6 +12,8 @@
 // Security (CIPHER): Google ID token verified by Google (tokeninfo) + audience/issuer/expiry/email_verified
 // + allowlist; session = HMAC-signed HttpOnly/Secure/SameSite=Strict cookie scoped to /api/crm (12 h);
 // every write checks the Origin; inputs validated and capped. Self-contained on purpose (see api/lead.ts).
+
+import { createClient } from 'redis'
 
 const COOKIE = 'mi_crm'
 const SESSION_HOURS = 12
@@ -51,16 +54,33 @@ function sameOrigin(request: Request) {
   }
 }
 
-function redisConfig() {
+type RedisConfig = { kind: 'rest'; url: string; token: string; secret: string } | { kind: 'tcp'; url: string; secret: string }
+function redisConfig(): RedisConfig | null {
   const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL
   const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN
-  return url && token ? { url: url.replace(/\/$/, ''), token } : null
+  if (url && token) return { kind: 'rest', url: url.replace(/\/$/, ''), token, secret: token }
+  const tcp = process.env.REDIS_URL || process.env.KV_URL
+  return tcp ? { kind: 'tcp', url: tcp, secret: tcp } : null
 }
 
 type RedisCmd = (string | number)[]
 async function redis(commands: RedisCmd[]): Promise<unknown[]> {
   const cfg = redisConfig()
   if (!cfg) throw new Error('storage_not_configured')
+  if (cfg.kind === 'tcp') {
+    const client = createClient({ url: cfg.url, socket: { connectTimeout: 5000, reconnectStrategy: false } })
+    client.on('error', () => {})
+    try {
+      await client.connect()
+      const out: unknown[] = []
+      for (const c of commands) out.push(await client.sendCommand(c.map(String)))
+      return out
+    } catch {
+      throw new Error('storage_error')
+    } finally {
+      client.destroy()
+    }
+  }
   const res = await fetch(`${cfg.url}/pipeline`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
@@ -77,7 +97,7 @@ const b64url = (buf: ArrayBuffer | Uint8Array) =>
   Buffer.from(buf instanceof Uint8Array ? buf : new Uint8Array(buf)).toString('base64url')
 
 async function hmac(data: string) {
-  const secret = process.env.CRM_SESSION_SECRET || `mi-crm-session:${redisConfig()?.token ?? ''}`
+  const secret = process.env.CRM_SESSION_SECRET || `mi-crm-session:${redisConfig()?.secret ?? ''}`
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
   return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(data)))
 }

@@ -27,6 +27,8 @@ Onde os dados ficam: no **Upstash Redis**, o armazenamento que a Vercel oferece 
 5. Na tela seguinte, **conecte ao projeto metaimpulso** (ambientes **Production** e **Preview**). Deixe o "prefixo" das variáveis **em branco**.
 6. Confira em **Settings → Environment Variables**: devem ter aparecido `KV_REST_API_URL` e `KV_REST_API_TOKEN`.
 
+Se a loja criada for a **"Redis"** (Redis Cloud) em vez do Upstash, também funciona: ela cria só `REDIS_URL`, e o código aceita. É o que está em uso desde 05/12/2026 (loja conectada ao projeto, Production e Preview).
+
 ### 2. Criar o login com Google (10 min)
 
 1. https://console.cloud.google.com, no mesmo projeto da chave do PageSpeed (ou crie um, ex.: "Meta Impulso Site").
