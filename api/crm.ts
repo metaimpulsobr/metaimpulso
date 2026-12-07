@@ -9,6 +9,13 @@
 //   CRM_ALLOWED_EMAILS                    e-mails que podem entrar, separados por vírgula
 //   CRM_SESSION_SECRET                    opcional; sem ele a sessão é assinada com uma chave derivada do token do Redis
 //
+// Aba "Desempenho do site" (op=metrics), opcionais:
+//   VERCEL_ANALYTICS_TOKEN                token da Vercel (Account Settings → Tokens) para ler o Web Analytics
+//   VERCEL_ANALYTICS_PROJECT / VERCEL_ANALYTICS_TEAM   padrão: projeto "metaimpulso" do time atual
+//   GSC_SERVICE_ACCOUNT_JSON              chave JSON de uma conta de serviço do Google adicionada como
+//                                         usuário (restrito) no Search Console
+//   GSC_SITE                              padrão: sc-domain:metaimpulso.com.br
+//
 // Security (CIPHER): Google ID token verified by Google (tokeninfo) + audience/issuer/expiry/email_verified
 // + allowlist; session = HMAC-signed HttpOnly/Secure/SameSite=Strict cookie scoped to /api/crm (12 h);
 // every write checks the Origin; inputs validated and capped. Self-contained on purpose (see api/lead.ts).
@@ -180,6 +187,7 @@ async function getLead(id: string): Promise<CrmLead | null> {
 
 const CSV_COLUMNS: [string, string][] = [
   ['created_at', 'Data'],
+  ['origin', 'Entrada'],
   ['status', 'Etapa'],
   ['lead_priority', 'Prioridade'],
   ['lead_score', 'Nota'],
@@ -196,6 +204,12 @@ const CSV_COLUMNS: [string, string][] = [
   ['deal_value', 'Valor estimado (R$/mês)'],
   ['lost_reason', 'Motivo da perda'],
   ['notes', 'Anotações'],
+  ['segment', 'Segmento'],
+  ['region', 'Região'],
+  ['google_reviews', 'Avaliações no Google'],
+  ['findings', 'Achados'],
+  ['prospect_message', 'Mensagem 1'],
+  ['source', 'Fonte do contato'],
   ['site_url', 'Site analisado'],
   ['raiox_score', 'Nota do Raio-X'],
   ['raiox_alertas', 'Alertas do Raio-X'],
@@ -219,12 +233,247 @@ function toCsv(leads: CrmLead[]) {
   const rows = leads.map((l) =>
     CSV_COLUMNS.map(([k]) => {
       if (k === 'notes') return cell((l.notes || []).map((n) => `${n.at.slice(0, 10)} ${n.text}`).join(' | '))
+      if (k === 'origin') return cell(l.origin === 'prospeccao' ? 'Prospecção ativa' : 'Site')
       if (k === 'created_at') return cell(new Date(l.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))
       return cell(l[k])
     }).join(';'),
   )
   // BOM + ";" so Excel (pt-BR) and Google Sheets open the accents and columns correctly
   return '﻿' + [CSV_COLUMNS.map(([, h]) => cell(h)).join(';'), ...rows].join('\r\n')
+}
+
+// ---------- import (prospecção ativa) ----------
+// Companies found by outbound prospecting (public corporate data only, with the source of each contact).
+// They enter as status "Novo" with origin "prospeccao", so they never mix with the site's inbound leads.
+const MAX_IMPORT = 500
+const PRIORITY_IN: Record<string, string> = { alta: 'alta', media: 'media', média: 'media', baixa: 'baixa' }
+const phoneKey = (v: unknown) => String(v ?? '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '')
+
+async function importProspects(items: unknown[], user: string) {
+  const existing = new Set((await listLeads()).map((l) => phoneKey(l.userPhone)).filter(Boolean))
+  const now = new Date()
+  const commands: RedisCmd[] = []
+  let created = 0
+  let duplicates = 0
+  let invalid = 0
+  for (const raw of items) {
+    const it = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const company = str(it.company, 120)
+    const phone = str(it.phone, 30)
+    const key = phoneKey(phone)
+    if (!company || key.length < 10 || key.length > 11) {
+      invalid++
+      continue
+    }
+    if (existing.has(key)) {
+      duplicates++
+      continue
+    }
+    existing.add(key)
+    const date = str(it.next_date, 10)
+    const rating = Number(it.rating)
+    const reviews = Number(it.reviews)
+    const id = crypto.randomUUID()
+    const at = new Date(now.getTime() + created).toISOString() // keeps the file order in the list
+    const lead: CrmLead = {
+      id,
+      created_at: at,
+      status: 'Novo',
+      origin: 'prospeccao',
+      prospect_list: str(it.list, 80) || 'Prospecção',
+      companyName: company,
+      userPhone: phone,
+      segment: str(it.segment, 60),
+      region: str(it.region, 120),
+      uf: str(it.uf, 2).toUpperCase(),
+      lead_priority: PRIORITY_IN[str(it.priority, 10).toLowerCase()] || 'baixa',
+      findings: str(it.findings, 600),
+      prospect_message: str(it.message, 1200),
+      prospect_notes: str(it.notes, 400),
+      source: str(it.source, 500),
+      next_action: str(it.next_action, 300) || 'Enviar a Mensagem 1 pelo WhatsApp (manual, conferir antes se ainda não tem site)',
+      next_action_date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '',
+      notes: [{ at, by: user, text: `Importado da lista "${str(it.list, 80) || 'Prospecção'}"` }],
+    }
+    if (Number.isFinite(rating) && rating > 0 && rating <= 5) lead.google_rating = Math.round(rating * 10) / 10
+    if (Number.isFinite(reviews) && reviews > 0) lead.google_reviews = Math.round(reviews)
+    commands.push(['SET', `${KEY_PREFIX}lead:${id}`, JSON.stringify(lead)], ['ZADD', `${KEY_PREFIX}leads`, Date.parse(at), id])
+    created++
+  }
+  for (let i = 0; i < commands.length; i += 100) await redis(commands.slice(i, i + 100))
+  return { created, duplicates, invalid }
+}
+
+// ---------- métricas do site (Vercel Web Analytics + Google Search Console) ----------
+const METRICS_TTL = 3600 // seconds: the APIs update a few times a day at most
+type Row = Record<string, string | number>
+
+function vercelConfig() {
+  const token = process.env.VERCEL_ANALYTICS_TOKEN
+  if (!token) return null
+  return {
+    token,
+    project: process.env.VERCEL_ANALYTICS_PROJECT || process.env.VERCEL_PROJECT_ID || 'metaimpulso',
+    team: process.env.VERCEL_ANALYTICS_TEAM || 'team_pD36oVeRXFtfvlzXiAJLLmAI', // time da Meta Impulso na Vercel (não é segredo)
+  }
+}
+
+async function vercelAggregate(by: string, since: string, until: string, limit = 10): Promise<Row[]> {
+  const cfg = vercelConfig()
+  if (!cfg) return []
+  const qs = new URLSearchParams({ projectId: cfg.project, by, since, until, limit: String(limit) })
+  if (cfg.team) qs.set('teamId', cfg.team)
+  const res = await fetch(`https://api.vercel.com/v1/query/web-analytics/visits/aggregate?${qs}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` },
+  })
+  if (!res.ok) throw new Error(`vercel_${res.status}`)
+  return ((await res.json()) as { data?: Row[] }).data || []
+}
+
+function gscAccount(): { email: string; key: string } | null {
+  const raw = process.env.GSC_SERVICE_ACCOUNT_JSON
+  if (!raw) return null
+  try {
+    const j = JSON.parse(raw) as { client_email?: string; private_key?: string }
+    return j.client_email && j.private_key ? { email: j.client_email, key: j.private_key } : null
+  } catch {
+    return null
+  }
+}
+
+async function googleAccessToken(): Promise<string> {
+  const sa = gscAccount()
+  if (!sa) throw new Error('gsc_not_configured')
+  const now = Math.floor(Date.now() / 1000)
+  const part = (o: object) => b64url(enc.encode(JSON.stringify(o)))
+  const unsigned = `${part({ alg: 'RS256', typ: 'JWT' })}.${part({
+    iss: sa.email,
+    scope: 'https://www.googleapis.com/auth/webmasters.readonly',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now,
+    exp: now + 3600,
+  })}`
+  const der = Buffer.from(sa.key.replace(/\\n/g, '\n').replace(/-----[A-Z ]+-----/g, '').replace(/\s+/g, ''), 'base64')
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign'])
+  const jwt = `${unsigned}.${b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(unsigned)))}`
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }),
+  })
+  if (!res.ok) throw new Error('gsc_auth_failed')
+  return ((await res.json()) as { access_token: string }).access_token
+}
+
+interface GscRow {
+  keys?: string[]
+  clicks: number
+  impressions: number
+  ctr: number
+  position: number
+}
+async function gscQuery(token: string, body: object): Promise<GscRow[]> {
+  const site = process.env.GSC_SITE || 'sc-domain:metaimpulso.com.br'
+  const res = await fetch(`https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(site)}/searchAnalytics/query`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (res.status === 403) throw new Error('gsc_forbidden')
+  if (!res.ok) throw new Error(`gsc_${res.status}`)
+  return ((await res.json()) as { rows?: GscRow[] }).rows || []
+}
+
+const ymd = (d: Date) => d.toISOString().slice(0, 10)
+const daysAgo = (n: number) => new Date(Date.now() - n * 86400000)
+const round = (n: number, digits = 1) => Math.round(n * 10 ** digits) / 10 ** digits
+
+async function vercelMetrics(days: number) {
+  const until = new Date().toISOString()
+  const since = daysAgo(days).toISOString()
+  const prevSince = daysAgo(days * 2).toISOString()
+  const [totals, prev, byDay, pages, referrers, devices, countries, utm] = await Promise.all([
+    vercelAggregate('environment', since, until, 1),
+    vercelAggregate('environment', prevSince, since, 1),
+    vercelAggregate('day', since, until, 100),
+    vercelAggregate('requestPath', since, until, 10),
+    vercelAggregate('referrerHostname', since, until, 8),
+    vercelAggregate('deviceType', since, until, 5),
+    vercelAggregate('country', since, until, 6),
+    vercelAggregate('utmSource', since, until, 6),
+  ])
+  const sum = (rows: Row[], k: string) => rows.reduce((s, r) => s + (Number(r[k]) || 0), 0)
+  const list = (rows: Row[], dim: string) =>
+    rows.map((r) => ({ name: String(r[dim] || '(sem informação)'), visitors: Number(r.visitors) || 0, pageviews: Number(r.pageviews) || 0 }))
+  return {
+    visitors: sum(totals, 'visitors'),
+    pageviews: sum(totals, 'pageviews'),
+    prevVisitors: sum(prev, 'visitors'),
+    prevPageviews: sum(prev, 'pageviews'),
+    daily: byDay.map((r) => ({ date: String(r.timestamp || r.day || '').slice(0, 10), visitors: Number(r.visitors) || 0, pageviews: Number(r.pageviews) || 0 })),
+    pages: list(pages, 'requestPath'),
+    referrers: list(referrers, 'referrerHostname'),
+    devices: list(devices, 'deviceType'),
+    countries: list(countries, 'country'),
+    utm: list(utm, 'utmSource').filter((r) => r.name !== '(sem informação)'),
+  }
+}
+
+async function gscMetrics(days: number) {
+  const token = await googleAccessToken()
+  // Search Console data lags ~2 days; end yesterday and compare with the previous window of the same size.
+  const end = daysAgo(1)
+  const start = daysAgo(days)
+  const prevEnd = daysAgo(days + 1)
+  const prevStart = daysAgo(days * 2)
+  const base = { startDate: ymd(start), endDate: ymd(end), dataState: 'all' }
+  const [totals, prev, daily, queries, pages] = await Promise.all([
+    gscQuery(token, base),
+    gscQuery(token, { ...base, startDate: ymd(prevStart), endDate: ymd(prevEnd) }),
+    gscQuery(token, { ...base, dimensions: ['date'], rowLimit: 500 }),
+    gscQuery(token, { ...base, dimensions: ['query'], rowLimit: 25 }),
+    gscQuery(token, { ...base, dimensions: ['page'], rowLimit: 10 }),
+  ])
+  const summary = (r?: GscRow) => ({
+    clicks: r?.clicks || 0,
+    impressions: r?.impressions || 0,
+    ctr: r ? round(r.ctr * 100) : 0,
+    position: r ? round(r.position) : 0,
+  })
+  const rows = (list: GscRow[]) =>
+    list.map((r) => ({ key: r.keys?.[0] || '', clicks: r.clicks, impressions: r.impressions, ctr: round(r.ctr * 100), position: round(r.position) }))
+  return {
+    ...summary(totals[0]),
+    prev: summary(prev[0]),
+    daily: daily.map((r) => ({ date: r.keys?.[0] || '', clicks: r.clicks, impressions: r.impressions, position: round(r.position) })),
+    queries: rows(queries),
+    pages: rows(pages).map((p) => ({ ...p, key: p.key.replace(/^https?:\/\/[^/]+/, '') || '/' })),
+    range: { start: base.startDate, end: base.endDate },
+  }
+}
+
+async function siteMetrics(days: number, fresh: boolean) {
+  const cacheKey = `${KEY_PREFIX}metrics:${days}`
+  if (!fresh) {
+    const [cached] = (await redis([['GET', cacheKey]])) as (string | null)[]
+    if (cached) return JSON.parse(cached) as object
+  }
+  const settle = async <T>(enabled: boolean, fn: () => Promise<T>) => {
+    if (!enabled) return { configured: false as const }
+    try {
+      return { configured: true as const, data: await fn() }
+    } catch (e) {
+      return { configured: true as const, error: (e as Error).message }
+    }
+  }
+  const [analytics, search] = await Promise.all([
+    settle(Boolean(vercelConfig()), () => vercelMetrics(days)),
+    settle(Boolean(gscAccount()), () => gscMetrics(days)),
+  ])
+  const out = { days, generated_at: new Date().toISOString(), analytics, search }
+  const anyError = 'error' in analytics || 'error' in search
+  if (!anyError) await redis([['SET', cacheKey, JSON.stringify(out), 'EX', METRICS_TTL]])
+  return out
 }
 
 // ---------- handlers ----------
@@ -250,6 +499,11 @@ export async function GET(request: Request): Promise<Response> {
 
   try {
     if (op === 'leads') return json(200, { ok: true, leads: await listLeads(), stages: STAGES })
+    if (op === 'metrics') {
+      const params = new URL(request.url).searchParams
+      const days = [7, 28, 90].includes(Number(params.get('days'))) ? Number(params.get('days')) : 28
+      return json(200, { ok: true, ...(await siteMetrics(days, params.get('fresh') === '1')) })
+    }
     if (op === 'export') {
       const stamp = new Date().toISOString().slice(0, 10)
       return new Response(toCsv(await listLeads()), {
@@ -282,6 +536,18 @@ export async function POST(request: Request): Promise<Response> {
     const email = await verifyGoogle(credential)
     if (!email) return json(403, { ok: false, error: 'not_allowed' })
     return json(200, { ok: true, email }, { 'Set-Cookie': await sessionCookie(email) })
+  }
+  if (op === 'import') {
+    const user = await currentUser(request)
+    if (!user) return json(401, { ok: false, error: 'unauthorized' })
+    const body = (await request.json().catch(() => null)) as { items?: unknown } | null
+    if (!body || !Array.isArray(body.items)) return json(400, { ok: false, error: 'invalid_json' })
+    if (body.items.length === 0 || body.items.length > MAX_IMPORT) return json(422, { ok: false, error: 'too_many' })
+    try {
+      return json(200, { ok: true, ...(await importProspects(body.items, user)) })
+    } catch (e) {
+      return json(503, { ok: false, error: (e as Error).message })
+    }
   }
   return json(404, { ok: false, error: 'not_found' })
 }

@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   ArrowUpDown,
+  BarChart3,
   CalendarClock,
   CalendarDays,
   Check,
@@ -26,6 +27,7 @@ import {
   Trash2,
   TriangleAlert,
   Trophy,
+  Upload,
   Users,
   X,
 } from 'lucide-react'
@@ -70,13 +72,25 @@ interface Lead {
   lost_reason?: string
   deal_value?: number
   notes?: Note[]
+  // prospecção ativa (importada pela tela "Importar lista")
+  origin?: 'prospeccao'
+  prospect_list?: string
+  segment?: string
+  region?: string
+  uf?: string
+  google_rating?: number
+  google_reviews?: number
+  findings?: string
+  prospect_message?: string
+  prospect_notes?: string
+  source?: string
 }
 interface Setup {
   storage: boolean
   google: boolean
   allowlist: boolean
 }
-type View = 'painel' | 'leads' | 'funil' | 'agenda'
+type View = 'painel' | 'leads' | 'funil' | 'agenda' | 'desempenho'
 
 const DEFAULT_STAGES = ['Novo', 'Contatado', 'Reunião agendada', 'Reunião realizada', 'Proposta enviada', 'Negociação', 'Ganho', 'Perdido', 'Opt-out']
 const CLOSED = ['Ganho', 'Perdido', 'Opt-out']
@@ -93,11 +107,12 @@ const STAGE_TONE: Record<string, string> = {
   Perdido: 'lost',
   'Opt-out': 'lost',
 }
-const VIEWS: { id: View; label: string; icon: ReactNode }[] = [
+const VIEWS: { id: View; label: string; short?: string; icon: ReactNode }[] = [
   { id: 'painel', label: 'Painel', icon: <LayoutDashboard size={18} /> },
   { id: 'leads', label: 'Leads', icon: <Users size={18} /> },
   { id: 'funil', label: 'Funil', icon: <SquareKanban size={18} /> },
   { id: 'agenda', label: 'Agenda', icon: <CalendarDays size={18} /> },
+  { id: 'desempenho', label: 'Desempenho do site', short: 'Site', icon: <BarChart3 size={18} /> },
 ]
 
 // ---------- helpers ----------
@@ -133,7 +148,12 @@ const dueState = (l: Lead): 'late' | 'today' | 'soon' | '' => {
   if (l.next_action_date === t) return 'today'
   return l.next_action_date <= addDays(7) ? 'soon' : ''
 }
+const isProspect = (l: Lead) => l.origin === 'prospeccao'
+/** Second line under the company name: contact + goal for site leads, segment + city for prospects. */
+const subline = (l: Lead) =>
+  isProspect(l) ? [l.segment, l.region].filter(Boolean).join(' · ') : `${l.userName || ''}${l.objective ? ` · ${l.objective}` : ''}`
 const sourceOf = (l: Lead) => {
+  if (isProspect(l)) return 'Prospecção ativa'
   if (l.utm_source) return l.utm_source
   if (l.referrer) {
     try {
@@ -151,9 +171,12 @@ const initials = (name = '') =>
     .slice(0, 2)
     .map((w) => w[0]?.toUpperCase())
     .join('') || '?'
-const waLink = (phone = '', name = '') => {
-  const digits = phone.replace(/\D/g, '')
-  const text = encodeURIComponent(`Olá${name ? `, ${name.split(' ')[0]}` : ''}! Aqui é da Meta Impulso. Recebemos o seu diagnóstico pelo site.`)
+const waLink = (l: Lead) => {
+  const digits = (l.userPhone || '').replace(/\D/g, '')
+  const first = l.userName ? `, ${l.userName.split(' ')[0]}` : ''
+  const text = encodeURIComponent(
+    isProspect(l) && l.prospect_message ? l.prospect_message : `Olá${first}! Aqui é da Meta Impulso. Recebemos o seu diagnóstico pelo site.`,
+  )
   return `https://wa.me/${digits.startsWith('55') ? digits : `55${digits}`}?text=${text}`
 }
 const siteHref = (u: string) => (/^https?:\/\//.test(u) ? u : `https://${u}`)
@@ -284,8 +307,9 @@ function Login({ setup, error, onCredential }: { setup: Setup | null; error: str
 function computeStats(leads: Lead[]) {
   const now = Date.now()
   const day = 86400000
-  const last30 = leads.filter((l) => now - new Date(l.created_at).getTime() < 30 * day).length
-  const prev30 = leads.filter((l) => {
+  const inbound = leads.filter((l) => !isProspect(l))
+  const last30 = inbound.filter((l) => now - new Date(l.created_at).getTime() < 30 * day).length
+  const prev30 = inbound.filter((l) => {
     const age = now - new Date(l.created_at).getTime()
     return age >= 30 * day && age < 60 * day
   }).length
@@ -302,6 +326,8 @@ function computeStats(leads: Lead[]) {
     wonValue: won.reduce((s, l) => s + (l.deal_value || 0), 0),
     conversion: won.length + lost ? Math.round((won.length / (won.length + lost)) * 100) : null,
     late: leads.filter((l) => dueState(l) === 'late').length,
+    prospects: leads.filter(isProspect).length,
+    prospectsToday: leads.filter((l) => isProspect(l) && l.status === 'Novo' && l.next_action_date && l.next_action_date <= today()).length,
   }
 }
 
@@ -311,7 +337,7 @@ function Dashboard({ leads, stages, onOpen, go }: { leads: Lead[]; stages: strin
   const attention = useMemo(
     () =>
       leads
-        .filter((l) => dueState(l) === 'late' || dueState(l) === 'today' || (l.status === 'Novo' && l.lead_priority === 'alta'))
+        .filter((l) => dueState(l) === 'late' || dueState(l) === 'today' || (l.status === 'Novo' && l.lead_priority === 'alta' && !isProspect(l)))
         .sort((a, b) => (a.next_action_date || '0').localeCompare(b.next_action_date || '0'))
         .slice(0, 8),
     [leads],
@@ -325,16 +351,17 @@ function Dashboard({ leads, stages, onOpen, go }: { leads: Lead[]; stages: strin
 
   const sources = useMemo(() => {
     const m = new Map<string, number>()
-    leads.forEach((l) => m.set(sourceOf(l), (m.get(sourceOf(l)) || 0) + 1))
+    leads.filter((l) => !isProspect(l)).forEach((l) => m.set(sourceOf(l), (m.get(sourceOf(l)) || 0) + 1))
     return [...m].sort((a, b) => b[1] - a[1]).slice(0, 6)
   }, [leads])
   const maxSource = Math.max(1, ...sources.map(([, n]) => n))
+  const recent = leads.filter((l) => !isProspect(l)).slice(0, 6)
 
   const delta = stats.last30 - stats.prev30
   const kpis: { label: string; value: string; hint: string; icon: ReactNode; tone?: string }[] = [
-    { label: 'Leads nos últimos 30 dias', value: String(stats.last30), hint: stats.prev30 || stats.last30 ? `${delta >= 0 ? '+' : ''}${delta} em relação aos 30 dias anteriores` : 'Ainda sem histórico', icon: <Inbox size={18} /> },
+    { label: 'Leads do site em 30 dias', value: String(stats.last30), hint: stats.prev30 || stats.last30 ? `${delta >= 0 ? '+' : ''}${delta} em relação aos 30 dias anteriores` : 'Ainda sem histórico', icon: <Inbox size={18} /> },
     { label: 'Em andamento', value: String(stats.open), hint: stats.pipeline ? `${brl(stats.pipeline)}/mês em negociação` : 'Preencha o valor estimado nos leads', icon: <Target size={18} /> },
-    { label: 'Reuniões agendadas', value: String(stats.meetings), hint: 'Leads na etapa Reunião agendada', icon: <CalendarDays size={18} /> },
+    { label: 'Reuniões agendadas', value: String(stats.meetings), hint: stats.prospects ? `Prospecção: ${stats.prospects} empresas · ${stats.prospectsToday} para contatar até hoje` : 'Leads na etapa Reunião agendada', icon: <CalendarDays size={18} /> },
     { label: 'Ganhos', value: String(stats.won), hint: stats.conversion === null ? 'Conversão aparece após o 1º fechamento' : `Conversão de ${stats.conversion}% dos encerrados${stats.wonValue ? ` · ${brl(stats.wonValue)}/mês` : ''}`, icon: <Trophy size={18} /> },
     { label: 'Ações atrasadas', value: String(stats.late), hint: stats.late ? 'Resolva antes de novos contatos' : 'Tudo em dia', icon: <TriangleAlert size={18} />, tone: stats.late ? 'alert' : '' },
   ]
@@ -422,14 +449,14 @@ function Dashboard({ leads, stages, onOpen, go }: { leads: Lead[]; stages: strin
 
         <section className="crm-card">
           <header className="crm-card-head">
-            <h2>Últimos leads</h2>
+            <h2>Últimos leads do site</h2>
             <button type="button" className="crm-link" onClick={() => go('leads')}>Ver todos</button>
           </header>
-          {leads.length === 0 ? (
+          {recent.length === 0 ? (
             <Empty icon={<Inbox size={20} />} title="Nenhum lead ainda" text="Quando alguém concluir o diagnóstico no site, ele aparece aqui." />
           ) : (
             <ul className="crm-mini-list">
-              {leads.slice(0, 6).map((l) => (
+              {recent.map((l) => (
                 <li key={l.id}>
                   <button type="button" onClick={() => onOpen(l.id)}>
                     <Avatar name={l.companyName} />
@@ -455,6 +482,7 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
   const [scope, setScope] = useState<'abertos' | 'todos' | 'Ganho' | 'Perdido'>('abertos')
   const [prio, setPrio] = useState('')
   const [stage, setStage] = useState('')
+  const [origin, setOrigin] = useState<'' | 'site' | 'prospeccao'>('')
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'created', dir: -1 })
 
   const rows = useMemo(() => {
@@ -464,8 +492,9 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
       if ((scope === 'Ganho' || scope === 'Perdido') && l.status !== scope) return false
       if (prio && l.lead_priority !== prio) return false
       if (stage && l.status !== stage) return false
+      if (origin && (origin === 'prospeccao') !== isProspect(l)) return false
       if (!q) return true
-      return [l.companyName, l.userName, l.userEmail, l.userPhone, l.site_url, l.next_action].some((v) => v?.toLowerCase().includes(q))
+      return [l.companyName, l.userName, l.userEmail, l.userPhone, l.site_url, l.next_action, l.segment, l.region].some((v) => v?.toLowerCase().includes(q))
     })
     const val = (l: Lead): string | number => {
       switch (sort.key) {
@@ -488,7 +517,7 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
       const y = val(b)
       return (x < y ? -1 : x > y ? 1 : 0) * sort.dir
     })
-  }, [leads, query, scope, prio, stage, sort, stages])
+  }, [leads, query, scope, prio, stage, origin, sort, stages])
 
   const counts = {
     abertos: leads.filter((l) => !isClosed(l)).length,
@@ -522,6 +551,11 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
             <option value="">Todas as etapas</option>
             {stages.map((s) => <option key={s}>{s}</option>)}
           </select>
+          <select value={origin} onChange={(e) => setOrigin(e.target.value as typeof origin)} aria-label="Filtrar por entrada">
+            <option value="">Site e prospecção</option>
+            <option value="site">Só leads do site</option>
+            <option value="prospeccao">Só prospecção ativa</option>
+          </select>
           <select value={prio} onChange={(e) => setPrio(e.target.value)} aria-label="Filtrar por prioridade">
             <option value="">Todas as prioridades</option>
             <option value="alta">Prioridade alta</option>
@@ -539,7 +573,7 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
           {head('next', 'Próxima ação')}
           {head('value', 'Valor', 'is-num')}
           <span className="crm-th">Origem</span>
-          {head('created', 'Recebido')}
+          {head('created', 'Entrou')}
         </div>
         {rows.map((l) => (
           <button type="button" key={l.id} className="crm-tr" role="row" onClick={() => onOpen(l.id)}>
@@ -547,7 +581,7 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
               <Avatar name={l.companyName} />
               <span>
                 <strong>{l.companyName}</strong>
-                <small>{l.userName}{l.objective ? ` · ${l.objective}` : ''}</small>
+                <small>{subline(l)}</small>
               </span>
             </span>
             <span className="crm-td"><Priority lead={l} withScore /></span>
@@ -634,7 +668,7 @@ function Board({ leads, stages, onOpen, onMove }: { leads: Lead[]; stages: strin
                       <strong>{l.companyName}</strong>
                       <Priority lead={l} />
                     </span>
-                    <span className="crm-kcard-sub">{l.userName}{l.objective ? ` · ${l.objective}` : ''}</span>
+                    <span className="crm-kcard-sub">{subline(l)}</span>
                     {l.next_action && <span className="crm-kcard-next">{l.next_action}</span>}
                     <span className="crm-kcard-foot">
                       <Due lead={l} short />
@@ -682,11 +716,11 @@ function Agenda({ leads, onOpen }: { leads: Lead[]; onOpen: (id: string) => void
                 <span className="crm-agenda-date">{l.next_action_date ? fmtDay(l.next_action_date) : '—'}</span>
                 <button type="button" className="crm-agenda-main" onClick={() => onOpen(l.id)}>
                   <strong>{l.next_action || (l.status === 'Novo' ? 'Fazer o primeiro contato' : 'Definir a próxima ação')}</strong>
-                  <span>{l.companyName} · {l.userName} · {l.status}</span>
+                  <span>{[l.companyName, isProspect(l) ? l.region : l.userName, l.status].filter(Boolean).join(' · ')}</span>
                 </button>
                 <Priority lead={l} />
                 {l.userPhone && (
-                  <a className="crm-icon-btn" href={waLink(l.userPhone, l.userName)} target="_blank" rel="noopener noreferrer" aria-label={`WhatsApp de ${l.companyName}`} title="Abrir WhatsApp">
+                  <a className="crm-icon-btn" href={waLink(l)} target="_blank" rel="noopener noreferrer" aria-label={`WhatsApp de ${l.companyName}`} title="Abrir WhatsApp">
                     <MessageCircle size={17} />
                   </a>
                 )}
@@ -720,7 +754,13 @@ function LeadDrawer({
   const [lostReason, setLostReason] = useState(lead.lost_reason || '')
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState('')
+  const prospect = isProspect(lead)
+  const copy = (key: string, text: string) =>
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopied(key)
+      setTimeout(() => setCopied(''), 1500)
+    })
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -740,7 +780,17 @@ function LeadDrawer({
   const currentIdx = openStages.indexOf(lead.status)
   const timeline = [...(lead.notes || [])].reverse()
 
-  const facts: [string, ReactNode][] = [
+  const facts: [string, ReactNode][] = prospect
+    ? [
+        ['Segmento', lead.segment],
+        ['Região', lead.region],
+        ['Perfil no Google', lead.google_reviews ? `nota ${String(lead.google_rating ?? '').replace('.', ',')} · ${lead.google_reviews} avaliações` : undefined],
+        ['Lista', lead.prospect_list],
+        ['Fonte do contato', lead.source],
+        ['Importado em', fmtDateTime(lead.created_at)],
+        ['Última atualização', lead.updated_at ? fmtDateTime(lead.updated_at) : undefined],
+      ]
+    : [
     ['Objetivo', lead.objective],
     ['Faturamento', lead.revenue],
     ['Orçamento para marketing', lead.budget],
@@ -760,11 +810,12 @@ function LeadDrawer({
           <Avatar name={lead.companyName} />
           <div className="crm-drawer-title">
             <h2>{lead.companyName}</h2>
-            <p>{lead.userName} · recebido {ago(lead.created_at)}</p>
+            <p>{prospect ? [lead.segment, lead.region].filter(Boolean).join(' · ') : `${lead.userName} · recebido ${ago(lead.created_at)}`}</p>
             <div className="crm-drawer-badges">
               <Priority lead={lead} withScore />
               <StageBadge stage={lead.status} />
               {lead.recommended_plan && <span className="crm-plan">Plano {lead.recommended_plan}</span>}
+              {prospect && <span className="crm-plan">Prospecção ativa</span>}
             </div>
           </div>
           <button type="button" className="crm-icon-btn" onClick={onClose} aria-label="Fechar (Esc)">
@@ -775,7 +826,7 @@ function LeadDrawer({
         <div className="crm-drawer-scroll">
           <div className="crm-quick">
             {lead.userPhone && (
-              <a className="crm-btn crm-btn-primary" href={waLink(lead.userPhone, lead.userName)} target="_blank" rel="noopener noreferrer">
+              <a className="crm-btn crm-btn-primary" href={waLink(lead)} target="_blank" rel="noopener noreferrer">
                 <MessageCircle size={16} /> WhatsApp
               </a>
             )}
@@ -790,20 +841,31 @@ function LeadDrawer({
               </a>
             )}
             {lead.userPhone && (
-              <button
-                type="button"
-                className="crm-btn"
-                onClick={() => {
-                  navigator.clipboard?.writeText(lead.userPhone || '').then(() => {
-                    setCopied(true)
-                    setTimeout(() => setCopied(false), 1500)
-                  })
-                }}
-              >
-                {copied ? <Check size={16} /> : <Copy size={16} />} {copied ? 'Copiado' : lead.userPhone}
+              <button type="button" className="crm-btn" onClick={() => copy('phone', lead.userPhone || '')}>
+                {copied === 'phone' ? <Check size={16} /> : <Copy size={16} />} {copied === 'phone' ? 'Copiado' : lead.userPhone}
               </button>
             )}
           </div>
+
+          {prospect && (
+            <section className="crm-sec crm-pitch">
+              <h3>Abordagem</h3>
+              {lead.findings && <p className="crm-pitch-findings">{lead.findings}</p>}
+              {lead.prospect_message && (
+                <div className="crm-pitch-msg">
+                  <p>{lead.prospect_message}</p>
+                  <button type="button" className="crm-btn" onClick={() => copy('msg', lead.prospect_message || '')}>
+                    {copied === 'msg' ? <Check size={15} /> : <Copy size={15} />} {copied === 'msg' ? 'Copiada' : 'Copiar mensagem'}
+                  </button>
+                </div>
+              )}
+              <p className="crm-pitch-rules">
+                O botão WhatsApp abre a conversa com esta mensagem. Confira no Google se a empresa ainda não tem site, revise o texto e envie um por vez.
+                Se a pessoa pedir para não receber mais, marque Opt-out na hora.
+                {lead.prospect_notes ? ` ${lead.prospect_notes}` : ''}
+              </p>
+            </section>
+          )}
 
           <section className="crm-sec">
             <h3>Etapa do funil</h3>
@@ -917,7 +979,7 @@ function LeadDrawer({
                   <span className="crm-tl-icon"><Inbox size={13} /></span>
                   <div>
                     <span className="crm-tl-meta">{fmtDateTime(lead.created_at)}</span>
-                    <p>Lead recebido pelo diagnóstico do site</p>
+                    <p>{prospect ? `Empresa importada da prospecção${lead.prospect_list ? ` (${lead.prospect_list})` : ''}` : 'Lead recebido pelo diagnóstico do site'}</p>
                   </div>
                 </li>
               </ol>
@@ -956,10 +1018,494 @@ function LeadDrawer({
 
         <footer className="crm-drawer-foot">
           <button type="button" className="crm-btn crm-btn-danger" onClick={onDelete}>
-            <Trash2 size={15} /> Excluir lead (pedido do titular, LGPD)
+            <Trash2 size={15} /> {prospect ? 'Excluir empresa (pedido de exclusão, LGPD)' : 'Excluir lead (pedido do titular, LGPD)'}
           </button>
         </footer>
       </aside>
+    </div>
+  )
+}
+
+// ---------- importar lista de prospecção ----------
+interface ImportItem {
+  company: string
+  phone: string
+  segment?: string
+  region?: string
+  uf?: string
+  priority?: string
+  next_date?: string
+  findings?: string
+  message?: string
+  source?: string
+  notes?: string
+  rating?: number
+  reviews?: number
+  list?: string
+}
+const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
+
+/** Minimal CSV reader (quotes, ";" or "," as separator), enough for a sheet saved from Excel or Google Sheets. */
+function parseCsv(text: string): string[][] {
+  const firstLine = text.slice(0, text.indexOf('\n') >>> 0)
+  const sep = (firstLine.match(/;/g) || []).length >= (firstLine.match(/,/g) || []).length ? ';' : ','
+  const rows: string[][] = []
+  let row: string[] = []
+  let cell = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') {
+        cell += '"'
+        i++
+      } else if (c === '"') quoted = false
+      else cell += c
+    } else if (c === '"') quoted = true
+    else if (c === sep) {
+      row.push(cell)
+      cell = ''
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++
+      row.push(cell)
+      if (row.some((v) => v.trim())) rows.push(row)
+      row = []
+      cell = ''
+    } else cell += c
+  }
+  row.push(cell)
+  if (row.some((v) => v.trim())) rows.push(row)
+  return rows
+}
+
+const CSV_FIELDS: [RegExp, keyof ImportItem][] = [
+  [/^(empresa|nome)/, 'company'],
+  [/^(telefone|whatsapp|celular)/, 'phone'],
+  [/^segmento/, 'segment'],
+  [/^regiao|^cidade/, 'region'],
+  [/^uf$/, 'uf'],
+  [/^prioridade/, 'priority'],
+  [/^(proximo toque|data)/, 'next_date'],
+  [/^achados/, 'findings'],
+  [/^mensagem/, 'message'],
+  [/^fonte/, 'source'],
+  [/^observa/, 'notes'],
+]
+
+function itemsFromFile(name: string, text: string, list: string): ImportItem[] {
+  const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  if (/\.json$/i.test(name) || /^\s*[[{]/.test(clean)) {
+    const data = JSON.parse(clean) as ImportItem[] | { items?: ImportItem[] }
+    const items = Array.isArray(data) ? data : data.items || []
+    return items.map((it) => ({ ...it, list: it.list || list }))
+  }
+  const [header, ...rows] = parseCsv(clean)
+  const cols = header.map((h) => CSV_FIELDS.find(([re]) => re.test(norm(h)))?.[1])
+  const ratingCol = header.findIndex((h) => norm(h).startsWith('avaliacoes'))
+  return rows.map((r) => {
+    const it: Record<string, string | number> = { list }
+    cols.forEach((k, i) => k && r[i] !== undefined && (it[k] = r[i].trim()))
+    const d = String(it.next_date || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/)
+    if (d) it.next_date = `${d[3]}-${d[2]}-${d[1]}`
+    const g = ratingCol >= 0 ? (r[ratingCol] || '').match(/([\d]+[,.]\d)\D+(\d+)/) : null
+    if (g) {
+      it.rating = Number(g[1].replace(',', '.'))
+      it.reviews = Number(g[2])
+    }
+    return it as unknown as ImportItem
+  })
+}
+
+function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: (msg: string) => void }) {
+  const [list, setList] = useState('')
+  const [items, setItems] = useState<ImportItem[]>([])
+  const [fileName, setFileName] = useState('')
+  const [error, setError] = useState('')
+  const [sending, setSending] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const read = async (file: File) => {
+    setError('')
+    setFileName(file.name)
+    try {
+      const parsed = itemsFromFile(file.name, await file.text(), list).filter((it) => it.company && it.phone)
+      if (!parsed.length) setError('Não achei empresas com nome e telefone neste arquivo. Confira se a 1ª linha tem os títulos (Empresa, Telefone…).')
+      if (parsed.length > 500) setError('Máximo de 500 empresas por vez. Divida o arquivo.')
+      setItems(parsed)
+    } catch {
+      setItems([])
+      setError('Não consegui ler o arquivo. Use JSON ou CSV (no Excel: Arquivo → Salvar como → CSV).')
+    }
+  }
+
+  const send = async () => {
+    setSending(true)
+    const payload = items.map((it) => ({ ...it, list: it.list || list || 'Prospecção' }))
+    const { status, data } = await api<{ created?: number; duplicates?: number; invalid?: number; error?: string }>('?op=import', {
+      method: 'POST',
+      body: JSON.stringify({ items: payload }),
+    })
+    setSending(false)
+    if (status !== 200) return setError(status === 401 ? 'Sua sessão expirou. Entre de novo.' : 'Não foi possível importar. Tente de novo.')
+    const parts = [`${data.created} importada(s)`]
+    if (data.duplicates) parts.push(`${data.duplicates} já estavam no CRM (mesmo telefone)`)
+    if (data.invalid) parts.push(`${data.invalid} sem nome ou telefone válido`)
+    onDone(parts.join(' · '))
+  }
+
+  return (
+    <div className="crm-drawer-layer crm-modal-layer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="crm-modal" role="dialog" aria-modal="true" aria-label="Importar lista de prospecção">
+        <header className="crm-card-head">
+          <h2>Importar lista de prospecção</h2>
+          <button type="button" className="crm-icon-btn" onClick={onClose} aria-label="Fechar (Esc)">
+            <X size={20} />
+          </button>
+        </header>
+        <p className="crm-muted crm-modal-text">
+          Empresas encontradas na prospecção ativa entram na etapa <b>Novo</b>, marcadas como <b>Prospecção ativa</b> (separadas dos leads do site), com a
+          próxima ação na data do toque. Telefones que já estão no CRM são ignorados. Use só dados públicos de empresas, com a fonte de cada contato.
+        </p>
+        <label className="crm-field">
+          <span>Nome da lista</span>
+          <input placeholder="Ex.: Sem site (Brasil) · dez/2026" value={list} onChange={(e) => setList(e.target.value)} maxLength={80} />
+        </label>
+        <label className="crm-file">
+          <Upload size={18} />
+          <span>{fileName || 'Escolher arquivo (.csv ou .json)'}</span>
+          <input type="file" accept=".csv,.json,text/csv,application/json" onChange={(e) => e.target.files?.[0] && read(e.target.files[0])} />
+        </label>
+        <p className="crm-muted crm-modal-text">
+          CSV com a 1ª linha de títulos: Empresa, Telefone, Segmento, Região, UF, Prioridade, Próximo toque, Achados, Mensagem 1, Fonte, Observações.
+        </p>
+        {error && <p className="crm-error crm-modal-error">{error}</p>}
+        {items.length > 0 && !error && (
+          <div className="crm-import-preview">
+            <strong>{items.length} empresas prontas para importar</strong>
+            <span>
+              {items.slice(0, 3).map((it) => it.company).join(', ')}
+              {items.length > 3 ? '…' : ''}
+            </span>
+          </div>
+        )}
+        <div className="crm-modal-actions">
+          <button type="button" className="crm-btn" onClick={onClose}>Cancelar</button>
+          <button type="button" className="crm-btn crm-btn-primary" disabled={sending || !items.length || items.length > 500} onClick={send}>
+            {sending ? 'Importando…' : `Importar ${items.length || ''}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ---------- Desempenho do site ----------
+interface Dim {
+  name: string
+  visitors: number
+  pageviews: number
+}
+interface GRow {
+  key: string
+  clicks: number
+  impressions: number
+  ctr: number
+  position: number
+}
+interface Metrics {
+  days: number
+  generated_at: string
+  analytics: {
+    configured: boolean
+    error?: string
+    data?: {
+      visitors: number
+      pageviews: number
+      prevVisitors: number
+      prevPageviews: number
+      daily: { date: string; visitors: number; pageviews: number }[]
+      pages: Dim[]
+      referrers: Dim[]
+      devices: Dim[]
+      countries: Dim[]
+      utm: Dim[]
+    }
+  }
+  search: {
+    configured: boolean
+    error?: string
+    data?: {
+      clicks: number
+      impressions: number
+      ctr: number
+      position: number
+      prev: { clicks: number; impressions: number; ctr: number; position: number }
+      daily: { date: string; clicks: number; impressions: number; position: number }[]
+      queries: GRow[]
+      pages: GRow[]
+      range: { start: string; end: string }
+    }
+  }
+}
+
+const num = (n: number) => n.toLocaleString('pt-BR')
+const comma = (n: number) => String(n).replace('.', ',')
+function change(cur: number, prev: number, lowerIsBetter = false) {
+  if (!prev) return cur ? 'Sem dados do período anterior' : 'Ainda sem dados'
+  const diff = cur - prev
+  const pct = Math.round((diff / prev) * 100)
+  const better = lowerIsBetter ? diff < 0 : diff > 0
+  if (diff === 0) return 'Igual ao período anterior'
+  return `${diff > 0 ? '+' : ''}${lowerIsBetter ? comma(Math.round(diff * 10) / 10) : `${pct}%`} vs. período anterior${better ? '' : ' (piorou)'}`
+}
+const DEVICE: Record<string, string> = { mobile: 'Celular', desktop: 'Computador', tablet: 'Tablet' }
+const API_ERROR: Record<string, string> = {
+  gsc_forbidden: 'A conta de serviço ainda não foi adicionada como usuário no Search Console.',
+  gsc_auth_failed: 'A chave da conta de serviço do Google foi recusada. Gere uma nova chave JSON.',
+  vercel_401: 'O token da Vercel foi recusado. Gere um novo token.',
+  vercel_403: 'O token da Vercel não tem acesso ao time do projeto.',
+  vercel_402: 'Este dado exige outro plano da Vercel.',
+}
+
+function DimBars({ rows, label = (s: string) => s, metric = 'visitors' }: { rows: Dim[]; label?: (s: string) => string; metric?: 'visitors' | 'pageviews' }) {
+  const max = Math.max(1, ...rows.map((r) => r[metric]))
+  if (!rows.length) return <p className="crm-muted">Sem dados no período.</p>
+  return (
+    <ul className="crm-bars">
+      {rows.map((r) => (
+        <li key={r.name}>
+          <span className="crm-bar-label" title={r.name}>{label(r.name)}</span>
+          <span className="crm-bar-track">
+            <span className="crm-bar-fill tone-progress" style={{ width: `${(r[metric] / max) * 100}%` }} />
+          </span>
+          <span className="crm-bar-value">{num(r[metric])}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function DailyChart({ points, label }: { points: { date: string; value: number }[]; label: string }) {
+  const max = Math.max(1, ...points.map((p) => p.value))
+  if (!points.length) return <p className="crm-muted">Sem dados no período.</p>
+  return (
+    <div className="crm-daily" role="img" aria-label={`${label} por dia`}>
+      {points.map((p) => (
+        <span key={p.date} className="crm-daily-col" title={`${new Date(`${p.date}T12:00:00`).toLocaleDateString('pt-BR')}: ${num(p.value)} ${label.toLowerCase()}`}>
+          <span className="crm-daily-bar" style={{ height: `${(p.value / max) * 100}%` }} />
+        </span>
+      ))}
+      <span className="crm-daily-axis">
+        <span>{new Date(`${points[0].date}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })}</span>
+        <span>máx. {num(max)}</span>
+        <span>{new Date(`${points[points.length - 1].date}T12:00:00`).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' })}</span>
+      </span>
+    </div>
+  )
+}
+
+function SetupCard({ title, steps }: { title: string; steps: string[] }) {
+  return (
+    <section className="crm-card crm-metrics-setup">
+      <h2>{title}</h2>
+      <ol>
+        {steps.map((s) => <li key={s}>{s}</li>)}
+      </ol>
+      <p className="crm-muted">Passo a passo completo em docs/CRM-DO-SITE.md, seção "Desempenho do site".</p>
+    </section>
+  )
+}
+
+function SiteMetrics({ leads }: { leads: Lead[] }) {
+  const [req, setReq] = useState<{ days: 7 | 28 | 90; fresh: boolean; n: number }>({ days: 28, fresh: false, n: 0 })
+  const [m, setM] = useState<Metrics | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [failed, setFailed] = useState(false)
+  const days = req.days
+
+  useEffect(() => {
+    let alive = true
+    api<Metrics & { ok?: boolean }>(`?op=metrics&days=${req.days}${req.fresh ? '&fresh=1' : ''}`).then(({ status, data }) => {
+      if (!alive) return
+      setLoading(false)
+      setFailed(status !== 200)
+      if (status === 200) setM(data)
+    })
+    return () => {
+      alive = false
+    }
+  }, [req])
+  const load = (d: 7 | 28 | 90, fresh = false) => {
+    setLoading(true)
+    setReq((r) => ({ days: d, fresh, n: r.n + 1 }))
+  }
+
+  const a = m?.analytics.data
+  const g = m?.search.data
+  const since = m ? Date.parse(m.generated_at) - m.days * 86400000 : 0
+  const siteLeads = leads.filter((l) => !isProspect(l) && new Date(l.created_at).getTime() >= since).length
+  const rate = a?.visitors ? Math.round((siteLeads / a.visitors) * 1000) / 10 : null
+
+  const kpis: { label: string; value: string; hint: string }[] = []
+  if (a) {
+    kpis.push(
+      { label: 'Visitantes', value: num(a.visitors), hint: change(a.visitors, a.prevVisitors) },
+      { label: 'Páginas vistas', value: num(a.pageviews), hint: a.visitors ? `${comma(Math.round((a.pageviews / a.visitors) * 10) / 10)} páginas por visitante` : change(a.pageviews, a.prevPageviews) },
+      { label: 'Leads do site', value: String(siteLeads), hint: rate === null ? 'Diagnósticos concluídos no período' : `${comma(rate)}% dos visitantes viraram lead` },
+    )
+  }
+  if (g) {
+    kpis.push(
+      { label: 'Cliques no Google', value: num(g.clicks), hint: change(g.clicks, g.prev.clicks) },
+      { label: 'Aparições no Google', value: num(g.impressions), hint: `${comma(g.ctr)}% de cliques (CTR) · ${change(g.impressions, g.prev.impressions)}` },
+      { label: 'Posição média', value: g.position ? comma(g.position) : '—', hint: g.prev.position ? change(g.position, g.prev.position, true) : 'Quanto menor, melhor (1 = topo)' },
+    )
+  }
+
+  return (
+    <div className="crm-dash crm-metrics">
+      <div className="crm-board-tools">
+        <div className="crm-segment" role="tablist" aria-label="Período">
+          {([7, 28, 90] as const).map((d) => (
+            <button key={d} type="button" role="tab" aria-selected={days === d} className={days === d ? 'is-active' : ''} onClick={() => load(d)}>
+              Últimos {d} dias
+            </button>
+          ))}
+        </div>
+        <span className="crm-muted crm-metrics-stamp">
+          {m && `Atualizado ${ago(m.generated_at)}`}
+          <button type="button" className="crm-link" onClick={() => load(days, true)} disabled={loading}>
+            {loading ? 'Carregando…' : 'Atualizar agora'}
+          </button>
+        </span>
+      </div>
+
+      {failed && <p className="crm-error">Não foi possível carregar as métricas. Tente de novo em instantes.</p>}
+      {!m && loading && <p className="crm-muted">Carregando métricas…</p>}
+
+      {kpis.length > 0 && (
+        <div className="crm-kpis crm-kpis-6">
+          {kpis.map((k) => (
+            <div key={k.label} className="crm-kpi">
+              <span className="crm-kpi-label">{k.label}</span>
+              <strong>{k.value}</strong>
+              <span className="crm-kpi-hint">{k.hint}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {m && (
+        <div className="crm-dash-grid">
+          {/* Visitas (Vercel Web Analytics) */}
+          {!m.analytics.configured ? (
+            <SetupCard
+              title="Visitas: falta ligar o Vercel Analytics"
+              steps={[
+                'Na Vercel: Account Settings → Tokens → Create Token (escopo: time da Meta Impulso, validade sem expirar ou 1 ano).',
+                'No projeto metaimpulso: Settings → Environment Variables → VERCEL_ANALYTICS_TOKEN = o token (Production).',
+                'Deployments → Redeploy.',
+              ]}
+            />
+          ) : m.analytics.error ? (
+            <section className="crm-card"><p className="crm-error crm-modal-error">Visitas: {API_ERROR[m.analytics.error] || 'erro ao consultar a Vercel. Tente de novo.'}</p></section>
+          ) : (
+            a && (
+              <>
+                <section className="crm-card">
+                  <header className="crm-card-head"><h2>Visitantes por dia</h2></header>
+                  <DailyChart points={a.daily.map((d) => ({ date: d.date, value: d.visitors }))} label="Visitantes" />
+                </section>
+                <section className="crm-card">
+                  <header className="crm-card-head"><h2>Páginas mais vistas</h2></header>
+                  <DimBars rows={a.pages} metric="pageviews" />
+                </section>
+                <section className="crm-card">
+                  <header className="crm-card-head"><h2>De onde vêm as visitas</h2></header>
+                  <DimBars rows={a.referrers} label={(s) => (s === '(sem informação)' || s === 'Others' ? (s === 'Others' ? 'Outros' : 'Direto ou app') : s.replace(/^www\./, ''))} />
+                  {a.utm.length > 0 && (
+                    <>
+                      <h3 className="crm-metrics-sub">Campanhas (utm_source)</h3>
+                      <DimBars rows={a.utm} />
+                    </>
+                  )}
+                </section>
+                <section className="crm-card">
+                  <header className="crm-card-head"><h2>Aparelho e país</h2></header>
+                  <DimBars rows={a.devices} label={(s) => DEVICE[s] || s} />
+                  <h3 className="crm-metrics-sub">Países</h3>
+                  <DimBars rows={a.countries} label={(s) => (s === 'BR' ? 'Brasil' : s === 'US' ? 'Estados Unidos' : s === 'Others' ? 'Outros' : s)} />
+                </section>
+              </>
+            )
+          )}
+
+          {/* Google (Search Console) */}
+          {!m.search.configured ? (
+            <SetupCard
+              title="Posição no Google: falta ligar o Search Console"
+              steps={[
+                'No Google Cloud (mesmo projeto do login do CRM): ative a "Google Search Console API".',
+                'IAM → Contas de serviço → Criar ("crm-search-console") → Chaves → Adicionar chave → JSON.',
+                'No Search Console (metaimpulso.com.br): Configurações → Usuários e permissões → Adicionar o e-mail da conta de serviço com permissão Restrita.',
+                'Na Vercel: GSC_SERVICE_ACCOUNT_JSON = o conteúdo inteiro do arquivo JSON (Production) → Redeploy.',
+              ]}
+            />
+          ) : m.search.error ? (
+            <section className="crm-card"><p className="crm-error crm-modal-error">Google: {API_ERROR[m.search.error] || 'erro ao consultar o Search Console. Tente de novo.'}</p></section>
+          ) : (
+            g && (
+              <>
+                <section className="crm-card">
+                  <header className="crm-card-head">
+                    <h2>Aparições no Google por dia</h2>
+                  </header>
+                  <DailyChart points={g.daily.map((d) => ({ date: d.date, value: d.impressions }))} label="Aparições" />
+                  <p className="crm-muted crm-metrics-note">
+                    Dados de {new Date(`${g.range.start}T12:00:00`).toLocaleDateString('pt-BR')} a {new Date(`${g.range.end}T12:00:00`).toLocaleDateString('pt-BR')}. O
+                    Google mostra os números com 2 a 3 dias de atraso.
+                  </p>
+                </section>
+                <section className="crm-card">
+                  <header className="crm-card-head"><h2>Páginas no Google</h2></header>
+                  <GTable rows={g.pages} first="Página" />
+                </section>
+                <section className="crm-card crm-card-wide">
+                  <header className="crm-card-head"><h2>O que as pessoas buscaram</h2></header>
+                  <GTable rows={g.queries} first="Busca" />
+                </section>
+              </>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function GTable({ rows, first }: { rows: GRow[]; first: string }) {
+  if (!rows.length) return <p className="crm-muted">Ainda sem dados no período. O site aparece aqui conforme o Google mostra as páginas nas buscas.</p>
+  return (
+    <div className="crm-gtable" role="table">
+      <div className="crm-gtr crm-gthead" role="row">
+        <span>{first}</span>
+        <span>Posição</span>
+        <span>Aparições</span>
+        <span>Cliques</span>
+      </div>
+      {rows.map((r) => (
+        <div key={r.key} className="crm-gtr" role="row">
+          <span title={r.key}>{r.key}</span>
+          <span className={r.position <= 10 ? 'is-good' : ''}>{comma(r.position)}</span>
+          <span>{num(r.impressions)}</span>
+          <span>{num(r.clicks)}</span>
+        </div>
+      ))}
     </div>
   )
 }
@@ -977,6 +1523,7 @@ export default function CrmPage() {
   const [view, setViewState] = useState<View>(readView)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [toast, setToast] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
   const toastTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
@@ -1071,7 +1618,7 @@ export default function CrmPage() {
   const searched = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q || view === 'leads') return leads
-    return leads.filter((l) => [l.companyName, l.userName, l.userEmail, l.userPhone, l.site_url].some((v) => v?.toLowerCase().includes(q)))
+    return leads.filter((l) => [l.companyName, l.userName, l.userEmail, l.userPhone, l.site_url, l.segment, l.region].some((v) => v?.toLowerCase().includes(q)))
   }, [leads, query, view])
 
   const late = leads.filter((l) => dueState(l) === 'late').length
@@ -1083,6 +1630,7 @@ export default function CrmPage() {
     leads: `${leads.length} ${leads.length === 1 ? 'lead' : 'leads'} no total`,
     funil: 'Cada coluna é uma etapa da venda',
     agenda: 'Próximas ações combinadas com cada lead',
+    desempenho: 'Visitas, comportamento e posição no Google',
   }
 
   if (checking) return <main className="crm-loading"><span className="crm-loader" aria-hidden="true" /> Carregando o CRM…</main>
@@ -1135,6 +1683,9 @@ export default function CrmPage() {
             <button type="button" className="crm-btn crm-btn-icon" onClick={loadLeads} disabled={loading} aria-label="Atualizar" title="Atualizar">
               <RefreshCw size={16} className={loading ? 'crm-spin' : ''} />
             </button>
+            <button type="button" className="crm-btn" onClick={() => setImportOpen(true)}>
+              <Upload size={16} /> <span className="crm-hide-sm">Importar lista</span>
+            </button>
             <a className="crm-btn" href="/api/crm?op=export">
               <Download size={16} /> <span className="crm-hide-sm">Exportar planilha</span>
             </a>
@@ -1153,6 +1704,7 @@ export default function CrmPage() {
           {view === 'leads' && <LeadsTable leads={leads} stages={stages} query={query} onOpen={setSelectedId} />}
           {view === 'funil' && <Board leads={searched} stages={stages} onOpen={setSelectedId} onMove={moveLead} />}
           {view === 'agenda' && <Agenda leads={searched} onOpen={setSelectedId} />}
+          {view === 'desempenho' && <SiteMetrics leads={leads} />}
         </main>
       </div>
 
@@ -1160,7 +1712,7 @@ export default function CrmPage() {
         {VIEWS.map((v) => (
           <button key={v.id} type="button" className={view === v.id ? 'is-active' : ''} onClick={() => setView(v.id)}>
             {v.icon}
-            <span>{v.label}</span>
+            <span>{v.short || v.label}</span>
             {v.id === 'agenda' && late > 0 && <b className="crm-nav-badge">{late}</b>}
           </button>
         ))}
@@ -1174,6 +1726,17 @@ export default function CrmPage() {
           onSave={(patch) => saveLead(selected.id, patch)}
           onDelete={() => deleteLead(selected)}
           onClose={closeDrawer}
+        />
+      )}
+
+      {importOpen && (
+        <ImportDialog
+          onClose={() => setImportOpen(false)}
+          onDone={(msg) => {
+            setImportOpen(false)
+            notify(msg)
+            loadLeads()
+          }}
         />
       )}
 
