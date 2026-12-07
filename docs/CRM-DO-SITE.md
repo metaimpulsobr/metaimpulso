@@ -84,6 +84,24 @@ Se a tela do /crm mostrar **"Falta configurar na Vercel"**, ela lista exatamente
 
 Cada empresa entra na etapa **Novo**, com a próxima ação "Enviar a Mensagem 1 pelo WhatsApp" na data do toque. Telefone que já está no CRM é ignorado, então dá para importar de novo sem duplicar. Na ficha aparecem os achados, a Mensagem 1 (botão copiar) e a fonte do contato. O botão **WhatsApp** abre a conversa com a mensagem pronta: revise e envie **uma por vez** (sem disparo em massa). Pedido para não receber mais → **Opt-out** na hora. Pedido de exclusão → botão de excluir no fim da ficha.
 
+## Conferir as empresas no Google
+
+Os dados da prospecção vêm de um guia e envelhecem: nota, número de avaliações e, principalmente, se a empresa já ganhou um site ou cardápio online. Antes da 1ª mensagem, confira:
+
+- **Abrir no Google** (na ficha, seção "Conferência no Google", e na Agenda, ícone de mapa): abre a empresa no Google Maps. A planilha exportada também traz esse link (coluna "Google (perfil da empresa)").
+- **Resultado da conferência:** marque **Confere**, **Já tem site**, **Dados diferentes** ou **Fechou / não existe**. Fica registrado no histórico, e a tabela tem o filtro **Conferência** (ex.: "Ainda não conferidas").
+- Se a empresa **já tem site**, não ofereça "site novo": ajuste a mensagem para melhorias (velocidade, WhatsApp, Google) ou mova para Perdido.
+- **Conferir automaticamente** (opcional): o CRM busca a empresa no Google e mostra lado a lado o que está no CRM e o que o Google mostra hoje (telefone, site, nota, avaliações, endereço, se fechou), em vermelho o que mudou. Depois da 1ª conferência, o link passa a apontar para o perfil exato.
+
+Para ligar a conferência automática (10 min):
+
+1. https://console.cloud.google.com, no mesmo projeto do login do CRM → **APIs e serviços → Biblioteca** → ative **Places API (New)**. Exige conta de faturamento no projeto.
+2. **APIs e serviços → Credenciais → Criar credenciais → Chave de API**. Em **Restrições da API**, deixe só **Places API (New)**.
+3. Em **Faturamento → Orçamentos e alertas**, crie um alerta baixo (ex.: R$ 20). Cada conferência é uma busca paga; a cota gratuita mensal do Google costuma cobrir algumas centenas de conferências [H, confira a tabela de preços atual].
+4. Na Vercel: `GOOGLE_PLACES_API_KEY` = a chave (Production) → **Redeploy**.
+
+Sem a chave, o botão automático não aparece. O link e a marcação manual funcionam normalmente.
+
 ## Desempenho do site (configurar uma vez, cerca de 15 min)
 
 A aba funciona com as duas fontes ou só com uma. Enquanto faltar alguma, a própria tela mostra os passos. Os números ficam guardados por 1 hora; **Atualizar agora** busca de novo.

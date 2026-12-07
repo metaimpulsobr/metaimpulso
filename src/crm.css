@@ -314,6 +314,29 @@ span.crm-th { cursor: default; }
 .crm-pitch-msg .crm-btn { justify-self: start; }
 .crm-pitch-rules { margin: 0; color: var(--c-faint); font-size: 0.8rem; line-height: 1.5; }
 
+/* ---------- Conferência no Google ---------- */
+.crm-verify h3 { display: flex; align-items: center; gap: 8px; }
+.crm-verify-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.crm-verify-result { display: grid; gap: 8px; background: var(--c-bg); border-radius: 12px; padding: 12px 14px; font-size: 0.84rem; }
+.crm-verify-result p { margin: 0; color: var(--c-soft); }
+.crm-verify-grid { display: grid; grid-template-columns: 80px minmax(0, 1fr) minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.crm-verify-grid dt { font-size: 0.74rem; font-weight: 700; color: var(--c-faint); }
+.crm-verify-grid dd { margin: 0; overflow-wrap: anywhere; }
+.crm-verify-grid dd:nth-child(3n + 1) { color: var(--c-soft); font-weight: 600; }
+.crm-verify-grid .is-ok { color: var(--c-green); font-weight: 600; }
+.crm-verify-grid .is-diff { color: var(--c-red); font-weight: 700; }
+.crm-verify-grid a { color: var(--c-violet); }
+.crm-verify-mark { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.82rem; color: var(--c-soft); }
+.crm-chip-btn { border: 1px solid var(--c-line); background: var(--c-panel); border-radius: 8px; padding: 5px 10px; font-size: 0.8rem; font-weight: 600; color: var(--c-soft); cursor: pointer; }
+.crm-chip-btn:hover:not(:disabled) { border-color: var(--c-line-strong); color: var(--c-ink); }
+.crm-chip-btn.is-on.tone-won { background: var(--c-green-bg); border-color: #B7E4CC; color: var(--c-green); }
+.crm-chip-btn.is-on.tone-hot { background: var(--c-amber-bg); border-color: #F5D9A3; color: var(--c-amber); }
+.crm-chip-btn.is-on.tone-lost { background: #F0F1F4; border-color: var(--c-line-strong); color: #4A5263; }
+.crm-verify-mini { font-weight: 700; }
+.crm-verify-mini.tone-won { color: var(--c-green); }
+.crm-verify-mini.tone-hot { color: var(--c-amber); }
+.crm-verify-mini.tone-lost { color: var(--c-faint); }
+
 /* ---------- Importar lista ---------- */
 .crm-modal-layer { justify-content: center; align-items: center; padding: 16px; }
 .crm-modal { width: min(560px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: var(--c-panel); border-radius: 18px; padding: 20px 22px; display: grid; gap: 14px; box-shadow: 0 24px 48px -24px rgba(21, 20, 26, 0.35); }

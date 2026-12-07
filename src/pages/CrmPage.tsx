@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  MapPin,
   MessageCircle,
   Phone,
   RefreshCw,
@@ -84,6 +85,24 @@ interface Lead {
   prospect_message?: string
   prospect_notes?: string
   source?: string
+  verify_status?: 'ok' | 'has_site' | 'mismatch' | 'closed'
+  verified_at?: string
+  verified_by?: string
+  gcheck?: GCheck
+}
+interface GCheck {
+  at: string
+  found: boolean
+  name?: string
+  address?: string
+  phone?: string
+  phone_match?: boolean
+  website?: string
+  site_kind?: 'none' | 'link' | 'own'
+  rating?: number | null
+  reviews?: number | null
+  status?: string
+  maps_url?: string
 }
 interface Setup {
   storage: boolean
@@ -139,6 +158,7 @@ const ago = (iso: string) => {
   const d = Math.round(h / 24)
   return d === 1 ? 'ontem' : d < 30 ? `há ${d} dias` : new Date(iso).toLocaleDateString('pt-BR', { timeZone: TZ })
 }
+const comma = (n: number) => String(n).replace('.', ',')
 const brl = (v: number) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 })
 const isClosed = (l: Lead) => CLOSED.includes(l.status)
 const dueState = (l: Lead): 'late' | 'today' | 'soon' | '' => {
@@ -179,6 +199,16 @@ const waLink = (l: Lead) => {
   )
   return `https://wa.me/${digits.startsWith('55') ? digits : `55${digits}`}?text=${text}`
 }
+const VERIFY_OPTIONS: { id: NonNullable<Lead['verify_status']>; label: string; tone: string }[] = [
+  { id: 'ok', label: 'Confere', tone: 'won' },
+  { id: 'has_site', label: 'Já tem site', tone: 'hot' },
+  { id: 'mismatch', label: 'Dados diferentes', tone: 'hot' },
+  { id: 'closed', label: 'Fechou / não existe', tone: 'lost' },
+]
+/** Google Maps link: the exact profile after an automatic check, otherwise a search by name + region. */
+const googleLink = (l: Lead) =>
+  l.gcheck?.maps_url ||
+  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([l.companyName, (l.region || '').replace(/\//g, ' ')].filter(Boolean).join(' '))}`
 const siteHref = (u: string) => (/^https?:\/\//.test(u) ? u : `https://${u}`)
 const readView = (): View => {
   try {
@@ -483,6 +513,7 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
   const [prio, setPrio] = useState('')
   const [stage, setStage] = useState('')
   const [origin, setOrigin] = useState<'' | 'site' | 'prospeccao'>('')
+  const [verify, setVerify] = useState('')
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'created', dir: -1 })
 
   const rows = useMemo(() => {
@@ -493,6 +524,8 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
       if (prio && l.lead_priority !== prio) return false
       if (stage && l.status !== stage) return false
       if (origin && (origin === 'prospeccao') !== isProspect(l)) return false
+      if (verify === 'pending' && (!isProspect(l) || l.verify_status)) return false
+      if (verify && verify !== 'pending' && l.verify_status !== verify) return false
       if (!q) return true
       return [l.companyName, l.userName, l.userEmail, l.userPhone, l.site_url, l.next_action, l.segment, l.region].some((v) => v?.toLowerCase().includes(q))
     })
@@ -517,7 +550,7 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
       const y = val(b)
       return (x < y ? -1 : x > y ? 1 : 0) * sort.dir
     })
-  }, [leads, query, scope, prio, stage, origin, sort, stages])
+  }, [leads, query, scope, prio, stage, origin, verify, sort, stages])
 
   const counts = {
     abertos: leads.filter((l) => !isClosed(l)).length,
@@ -556,6 +589,11 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
             <option value="site">Só leads do site</option>
             <option value="prospeccao">Só prospecção ativa</option>
           </select>
+          <select value={verify} onChange={(e) => setVerify(e.target.value)} aria-label="Filtrar por conferência no Google">
+            <option value="">Conferência: todas</option>
+            <option value="pending">Ainda não conferidas</option>
+            {VERIFY_OPTIONS.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+          </select>
           <select value={prio} onChange={(e) => setPrio(e.target.value)} aria-label="Filtrar por prioridade">
             <option value="">Todas as prioridades</option>
             <option value="alta">Prioridade alta</option>
@@ -581,7 +619,10 @@ function LeadsTable({ leads, stages, query, onOpen }: { leads: Lead[]; stages: s
               <Avatar name={l.companyName} />
               <span>
                 <strong>{l.companyName}</strong>
-                <small>{subline(l)}</small>
+                <small>
+                  {subline(l)}
+                  {l.verify_status && <b className={`crm-verify-mini tone-${VERIFY_OPTIONS.find((o) => o.id === l.verify_status)?.tone}`}> · {VERIFY_OPTIONS.find((o) => o.id === l.verify_status)?.label}</b>}
+                </small>
               </span>
             </span>
             <span className="crm-td"><Priority lead={l} withScore /></span>
@@ -719,6 +760,11 @@ function Agenda({ leads, onOpen }: { leads: Lead[]; onOpen: (id: string) => void
                   <span>{[l.companyName, isProspect(l) ? l.region : l.userName, l.status].filter(Boolean).join(' · ')}</span>
                 </button>
                 <Priority lead={l} />
+                {isProspect(l) && (
+                  <a className="crm-icon-btn" href={googleLink(l)} target="_blank" rel="noopener noreferrer" aria-label={`${l.companyName} no Google`} title="Conferir no Google">
+                    <MapPin size={17} />
+                  </a>
+                )}
                 {l.userPhone && (
                   <a className="crm-icon-btn" href={waLink(l)} target="_blank" rel="noopener noreferrer" aria-label={`WhatsApp de ${l.companyName}`} title="Abrir WhatsApp">
                     <MessageCircle size={17} />
@@ -740,12 +786,16 @@ function LeadDrawer({
   onSave,
   onDelete,
   onClose,
+  places,
+  onCheck,
 }: {
   lead: Lead
   stages: string[]
   onSave: (patch: Record<string, string>) => Promise<boolean>
   onDelete: () => void
   onClose: () => void
+  places: boolean
+  onCheck: () => Promise<void>
 }) {
   const [tab, setTab] = useState<'atividade' | 'detalhes'>('atividade')
   const [nextAction, setNextAction] = useState(lead.next_action || '')
@@ -755,7 +805,9 @@ function LeadDrawer({
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const [copied, setCopied] = useState('')
+  const [checking, setChecking] = useState(false)
   const prospect = isProspect(lead)
+  const gc = lead.gcheck
   const copy = (key: string, text: string) =>
     navigator.clipboard?.writeText(text).then(() => {
       setCopied(key)
@@ -846,6 +898,101 @@ function LeadDrawer({
               </button>
             )}
           </div>
+
+          {prospect && (
+            <section className="crm-sec crm-verify">
+              <h3>
+                Conferência no Google
+                {lead.verify_status && (
+                  <span className={`crm-stage-badge tone-${VERIFY_OPTIONS.find((o) => o.id === lead.verify_status)?.tone}`}>
+                    {VERIFY_OPTIONS.find((o) => o.id === lead.verify_status)?.label}
+                  </span>
+                )}
+              </h3>
+              <div className="crm-verify-actions">
+                <a className="crm-btn" href={googleLink(lead)} target="_blank" rel="noopener noreferrer">
+                  <MapPin size={15} /> Abrir no Google
+                </a>
+                {places && (
+                  <button
+                    type="button"
+                    className="crm-btn"
+                    disabled={checking}
+                    onClick={async () => {
+                      setChecking(true)
+                      await onCheck()
+                      setChecking(false)
+                    }}
+                  >
+                    <ScanSearch size={15} /> {checking ? 'Conferindo…' : gc ? 'Conferir de novo' : 'Conferir automaticamente'}
+                  </button>
+                )}
+              </div>
+              {gc && (
+                <div className="crm-verify-result">
+                  {!gc.found ? (
+                    <p>Não encontrei esta empresa no Google pelo nome e região. Abra o link acima e confira à mão.</p>
+                  ) : (
+                    <dl className="crm-verify-grid">
+                      <dt />
+                      <dt>No CRM</dt>
+                      <dt>No Google hoje</dt>
+                      <dd>Nome</dd>
+                      <dd>{lead.companyName}</dd>
+                      <dd>{gc.name}</dd>
+                      <dd>Telefone</dd>
+                      <dd>{lead.userPhone}</dd>
+                      <dd className={gc.phone_match ? 'is-ok' : 'is-diff'}>{gc.phone || 'não informado'}{gc.phone_match ? ' ✓' : ''}</dd>
+                      <dd>Site</dd>
+                      <dd>sem site próprio</dd>
+                      <dd className={gc.site_kind === 'own' ? 'is-diff' : 'is-ok'}>
+                        {gc.site_kind === 'own' ? 'TEM SITE: ' : gc.site_kind === 'link' ? 'só link: ' : 'sem site'}
+                        {gc.website && (
+                          <a href={gc.website} target="_blank" rel="noopener noreferrer">{gc.website.replace(/^https?:\/\//, '').slice(0, 40)}</a>
+                        )}
+                      </dd>
+                      <dd>Nota</dd>
+                      <dd>{lead.google_rating ? `${comma(lead.google_rating)} · ${lead.google_reviews} aval.` : '—'}</dd>
+                      <dd className={gc.rating && lead.google_rating && Math.abs(gc.rating - lead.google_rating) >= 0.2 ? 'is-diff' : ''}>
+                        {gc.rating ? `${comma(gc.rating)} · ${gc.reviews} aval.` : '—'}
+                      </dd>
+                      <dd>Endereço</dd>
+                      <dd>{lead.region}</dd>
+                      <dd>{gc.address}</dd>
+                      {gc.status && gc.status !== 'OPERATIONAL' && (
+                        <>
+                          <dd>Situação</dd>
+                          <dd />
+                          <dd className="is-diff">{gc.status === 'CLOSED_PERMANENTLY' ? 'Fechada definitivamente' : 'Fechada temporariamente'}</dd>
+                        </>
+                      )}
+                    </dl>
+                  )}
+                  <small className="crm-muted">Conferido automaticamente {ago(gc.at)}</small>
+                </div>
+              )}
+              <div className="crm-verify-mark">
+                <span>Resultado da conferência:</span>
+                {VERIFY_OPTIONS.map((o) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    disabled={saving}
+                    className={`crm-chip-btn ${lead.verify_status === o.id ? `is-on tone-${o.tone}` : ''}`}
+                    onClick={() => save({ verify_status: lead.verify_status === o.id ? '' : o.id })}
+                  >
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+              {lead.verified_at && (
+                <small className="crm-muted">
+                  Marcado por {lead.verified_by?.split('@')[0]} {ago(lead.verified_at)}
+                  {lead.verify_status === 'has_site' ? ' · ajuste a mensagem: a empresa já tem site (proponha melhorias, não um site novo).' : ''}
+                </small>
+              )}
+            </section>
+          )}
 
           {prospect && (
             <section className="crm-sec crm-pitch">
@@ -1254,7 +1401,6 @@ interface Metrics {
 }
 
 const num = (n: number) => n.toLocaleString('pt-BR')
-const comma = (n: number) => String(n).replace('.', ',')
 function change(cur: number, prev: number, lowerIsBetter = false) {
   if (!prev) return cur ? 'Sem dados do período anterior' : 'Ainda sem dados'
   const diff = cur - prev
@@ -1524,6 +1670,7 @@ export default function CrmPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [toast, setToast] = useState('')
   const [importOpen, setImportOpen] = useState(false)
+  const [places, setPlaces] = useState(false)
   const toastTimer = useRef<number | undefined>(undefined)
 
   useEffect(() => {
@@ -1546,12 +1693,13 @@ export default function CrmPage() {
 
   const loadLeads = useCallback(async () => {
     setLoading(true)
-    const { status, data } = await api<{ leads?: Lead[]; stages?: string[]; error?: string }>('?op=leads')
+    const { status, data } = await api<{ leads?: Lead[]; stages?: string[]; places?: boolean; error?: string }>('?op=leads')
     setLoading(false)
     if (status === 401) return setUser(null)
     if (status !== 200) return setError('Não foi possível carregar os leads. Tente de novo em instantes.')
     setError('')
     setLeads(data.leads || [])
+    setPlaces(Boolean(data.places))
     if (data.stages?.length) setStages(data.stages)
   }, [])
 
@@ -1591,12 +1739,21 @@ export default function CrmPage() {
     const { status, data } = await api<{ lead?: Lead; error?: string }>('', { method: 'PATCH', body: JSON.stringify({ id, ...patch }) })
     if (status === 200 && data.lead) {
       setLeads((ls) => ls.map((l) => (l.id === id ? (data.lead as Lead) : l)))
-      notify(patch.status ? `Etapa alterada para ${patch.status}` : patch.note ? 'Anotação adicionada' : 'Alterações salvas')
+      notify(patch.status ? `Etapa alterada para ${patch.status}` : patch.note ? 'Anotação adicionada' : patch.verify_status !== undefined ? 'Conferência registrada' : 'Alterações salvas')
       return true
     }
     if (status === 401) setUser(null)
     else setError(data.error === 'invalid_value' ? 'Valor estimado inválido. Use só números, ex.: 2500.' : 'Não foi possível salvar. Tente de novo.')
     return false
+  }
+
+  const checkLead = async (id: string) => {
+    const { status, data } = await api<{ lead?: Lead; error?: string }>('?op=gcheck', { method: 'POST', body: JSON.stringify({ id }) })
+    if (status === 200 && data.lead) {
+      setLeads((ls) => ls.map((l) => (l.id === id ? (data.lead as Lead) : l)))
+      notify('Conferência no Google concluída')
+    } else if (status === 401) setUser(null)
+    else setError(data.error === 'places_403' ? 'A chave do Google Places foi recusada. Confira se a Places API (New) está ativa.' : 'Não foi possível conferir no Google agora. Tente de novo.')
   }
 
   const moveLead = async (id: string, stage: string) => {
@@ -1726,6 +1883,8 @@ export default function CrmPage() {
           onSave={(patch) => saveLead(selected.id, patch)}
           onDelete={() => deleteLead(selected)}
           onClose={closeDrawer}
+          places={places}
+          onCheck={() => checkLead(selected.id)}
         />
       )}
 

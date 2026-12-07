@@ -16,6 +16,9 @@
 //                                         usuário (restrito) no Search Console
 //   GSC_SITE                              padrão: sc-domain:metaimpulso.com.br
 //
+// Conferência no Google (op=gcheck), opcional:
+//   GOOGLE_PLACES_API_KEY                 chave da Places API (New), restrita a essa API
+//
 // Security (CIPHER): Google ID token verified by Google (tokeninfo) + audience/issuer/expiry/email_verified
 // + allowlist; session = HMAC-signed HttpOnly/Secure/SameSite=Strict cookie scoped to /api/crm (12 h);
 // every write checks the Origin; inputs validated and capped. Self-contained on purpose (see api/lead.ts).
@@ -210,6 +213,8 @@ const CSV_COLUMNS: [string, string][] = [
   ['findings', 'Achados'],
   ['prospect_message', 'Mensagem 1'],
   ['source', 'Fonte do contato'],
+  ['google_link', 'Google (perfil da empresa)'],
+  ['verify_status', 'Conferência'],
   ['site_url', 'Site analisado'],
   ['raiox_score', 'Nota do Raio-X'],
   ['raiox_alertas', 'Alertas do Raio-X'],
@@ -223,6 +228,86 @@ const CSV_COLUMNS: [string, string][] = [
   ['landing_page', 'Primeira página'],
 ]
 
+// ---------- conferência no Google (prospecção) ----------
+const VERIFY = ['ok', 'has_site', 'mismatch', 'closed'] as const
+const VERIFY_LABEL: Record<string, string> = {
+  ok: 'Confere (ainda sem site)',
+  has_site: 'Já tem site',
+  mismatch: 'Dados diferentes',
+  closed: 'Fechou / não existe',
+}
+
+/** Google Maps link for the company: the exact profile after an automatic check, otherwise a search by name + region. */
+function googleLink(l: CrmLead) {
+  const check = l.gcheck as { maps_url?: string } | undefined
+  if (check?.maps_url) return check.maps_url
+  const q = [l.companyName, String(l.region || '').replace(/\//g, ' ')].filter(Boolean).join(' ')
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`
+}
+
+// Links that do not count as an own website (same rule used in the prospecting).
+const NOT_A_SITE = /(^|\.)(instagram|facebook|fb|wa|whatsapp|linktr|linktree|goomer|ifood|anota|aiqfome|bio|beacons|taplink|wixsite|booksy|trinks|agendor|calendly|ola\.click|cardapio|menudino|bit)(\.|$)/i
+
+interface Place {
+  displayName?: { text?: string }
+  formattedAddress?: string
+  nationalPhoneNumber?: string
+  internationalPhoneNumber?: string
+  websiteUri?: string
+  rating?: number
+  userRatingCount?: number
+  googleMapsUri?: string
+  businessStatus?: string
+}
+
+async function googleCheck(lead: CrmLead) {
+  const key = process.env.GOOGLE_PLACES_API_KEY
+  if (!key) throw new Error('places_not_configured')
+  const res = await fetch('https://places.googleapis.com/v1/places:searchText', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': key,
+      'X-Goog-FieldMask':
+        'places.displayName,places.formattedAddress,places.nationalPhoneNumber,places.internationalPhoneNumber,places.websiteUri,places.rating,places.userRatingCount,places.googleMapsUri,places.businessStatus',
+    },
+    body: JSON.stringify({
+      textQuery: [lead.companyName, String(lead.region || '').replace(/\//g, ' ')].filter(Boolean).join(' '),
+      languageCode: 'pt-BR',
+      regionCode: 'BR',
+      pageSize: 5,
+    }),
+  })
+  if (!res.ok) throw new Error(`places_${res.status}`)
+  const places = ((await res.json()) as { places?: Place[] }).places || []
+  const want = phoneKey(lead.userPhone)
+  const samePhone = (p: Place) => Boolean(want) && phoneKey(p.internationalPhoneNumber || p.nationalPhoneNumber) === want
+  const place = places.find(samePhone) || places[0]
+  if (!place) return { at: new Date().toISOString(), found: false }
+  let site_kind: 'none' | 'link' | 'own' = 'none'
+  if (place.websiteUri) {
+    try {
+      site_kind = NOT_A_SITE.test(new URL(place.websiteUri).hostname) ? 'link' : 'own'
+    } catch {
+      site_kind = 'own'
+    }
+  }
+  return {
+    at: new Date().toISOString(),
+    found: true,
+    name: place.displayName?.text || '',
+    address: place.formattedAddress || '',
+    phone: place.nationalPhoneNumber || '',
+    phone_match: samePhone(place),
+    website: place.websiteUri || '',
+    site_kind,
+    rating: place.rating ?? null,
+    reviews: place.userRatingCount ?? null,
+    status: place.businessStatus || '',
+    maps_url: place.googleMapsUri || '',
+  }
+}
+
 function toCsv(leads: CrmLead[]) {
   const cell = (v: unknown) => {
     let s = v === undefined || v === null ? '' : String(v)
@@ -234,6 +319,8 @@ function toCsv(leads: CrmLead[]) {
     CSV_COLUMNS.map(([k]) => {
       if (k === 'notes') return cell((l.notes || []).map((n) => `${n.at.slice(0, 10)} ${n.text}`).join(' | '))
       if (k === 'origin') return cell(l.origin === 'prospeccao' ? 'Prospecção ativa' : 'Site')
+      if (k === 'google_link') return cell(l.origin === 'prospeccao' ? googleLink(l) : '')
+      if (k === 'verify_status') return cell(VERIFY_LABEL[String(l.verify_status || '')] || '')
       if (k === 'created_at') return cell(new Date(l.created_at).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }))
       return cell(l[k])
     }).join(';'),
@@ -498,7 +585,7 @@ export async function GET(request: Request): Promise<Response> {
   if (!user) return json(401, { ok: false, error: 'unauthorized' })
 
   try {
-    if (op === 'leads') return json(200, { ok: true, leads: await listLeads(), stages: STAGES })
+    if (op === 'leads') return json(200, { ok: true, leads: await listLeads(), stages: STAGES, places: Boolean(process.env.GOOGLE_PLACES_API_KEY) })
     if (op === 'metrics') {
       const params = new URL(request.url).searchParams
       const days = [7, 28, 90].includes(Number(params.get('days'))) ? Number(params.get('days')) : 28
@@ -536,6 +623,37 @@ export async function POST(request: Request): Promise<Response> {
     const email = await verifyGoogle(credential)
     if (!email) return json(403, { ok: false, error: 'not_allowed' })
     return json(200, { ok: true, email }, { 'Set-Cookie': await sessionCookie(email) })
+  }
+  if (op === 'gcheck') {
+    const user = await currentUser(request)
+    if (!user) return json(401, { ok: false, error: 'unauthorized' })
+    const body = (await request.json().catch(() => null)) as { id?: unknown } | null
+    const id = str(body?.id, 64)
+    if (!/^[a-f0-9-]{8,64}$/.test(id)) return json(400, { ok: false, error: 'invalid_id' })
+    try {
+      const lead = await getLead(id)
+      if (!lead) return json(404, { ok: false, error: 'not_found' })
+      const check = await googleCheck(lead)
+      lead.gcheck = check
+      const c = check as Record<string, unknown>
+      const summary = !c.found
+        ? 'não encontrada no Google'
+        : [
+            c.phone_match ? 'telefone confere' : `telefone no Google: ${c.phone || 'não informado'}`,
+            c.site_kind === 'own' ? `TEM SITE: ${c.website}` : c.site_kind === 'link' ? `só link (${c.website})` : 'sem site',
+            c.rating ? `nota ${c.rating} com ${c.reviews} avaliações` : '',
+            c.status && c.status !== 'OPERATIONAL' ? `situação: ${c.status}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+      lead.notes = [...(lead.notes || []), { at: String(c.at), by: user, text: `Conferência automática no Google: ${summary}` }]
+      lead.updated_at = String(c.at)
+      await redis([['SET', `${KEY_PREFIX}lead:${id}`, JSON.stringify(lead)]])
+      return json(200, { ok: true, lead })
+    } catch (e) {
+      const msg = (e as Error).message
+      return json(msg === 'places_not_configured' ? 501 : 502, { ok: false, error: msg })
+    }
   }
   if (op === 'import') {
     const user = await currentUser(request)
@@ -585,6 +703,20 @@ export async function PATCH(request: Request): Promise<Response> {
       lead.next_action_date = d
     }
     if (input.lost_reason !== undefined) lead.lost_reason = str(input.lost_reason, 300)
+    if (input.verify_status !== undefined) {
+      const v = str(input.verify_status, 20)
+      if (v && !(VERIFY as readonly string[]).includes(v)) return json(422, { ok: false, error: 'invalid_verify' })
+      if (v) {
+        lead.verify_status = v
+        lead.verified_at = now
+        lead.verified_by = user
+        lead.notes.push({ at: now, by: user, text: `Conferido no Google: ${VERIFY_LABEL[v]}` })
+      } else {
+        delete lead.verify_status
+        delete lead.verified_at
+        delete lead.verified_by
+      }
+    }
     if (input.deal_value !== undefined) {
       const raw = String(input.deal_value ?? '').trim()
       const v = raw === '' ? 0 : Number(raw)
