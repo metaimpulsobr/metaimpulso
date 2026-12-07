@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
-import { GTM_ID, getConsent, setConsent, loadGtm } from '../lib/analytics'
+import { TRACKING_ENABLED, getConsent, setConsent, loadGtm } from '../lib/analytics'
 
 // Shown only when a tracking container is configured; nothing is loaded before consent.
 export default function ConsentBanner() {
   const [visible, setVisible] = useState(false)
 
   useEffect(() => {
-    if (!GTM_ID) return
+    if (!TRACKING_ENABLED) return
     const current = getConsent()
     if (current === 'granted') loadGtm()
     // localStorage only exists in the browser; reading it after mount keeps the prerendered HTML in sync

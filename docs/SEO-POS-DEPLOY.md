@@ -31,6 +31,10 @@ Repetir no **Bing Webmaster Tools** (importa direto do Search Console).
 
 ## 4. Medição (GTM + GA4 + Meta Pixel)
 
+**GA4 ligado direto no site** (06/12/2026): fluxo "Site da empresa Meta Impulso", ID `G-P7K3NQ11VR` (padrão no código, troca com `VITE_GA4_ID`). Carrega só depois do "Aceitar" no aviso de cookies e só no domínio metaimpulso.com.br. Os eventos do site (`generate_lead`, `whatsapp_click`, `cta_click`, `quiz_start`, `quiz_step`, `raiox_*`) também vão para o GA4. No GA4, marque `generate_lead` como **evento principal** (Administrador → Eventos → estrela).
+
+Quando for anunciar (Meta Pixel, Google Ads), passe tudo para o GTM, conforme os passos abaixo. Com `VITE_GTM_ID` cadastrado, o site deixa de carregar o GA4 direto. Por isso, crie a Tag Google (GA4) com o mesmo ID dentro do GTM.
+
 1. Criar um container no Google Tag Manager e um fluxo de dados no GA4.
 2. Na Vercel → Settings → Environment Variables, cadastrar `VITE_GTM_ID=GTM-XXXXXXX` e fazer redeploy.
 3. No GTM, configurar:
